@@ -136,3 +136,17 @@ class TestEnumerateWsl:
         )
         result = _enumerate_wsl("credstore")
         assert result == [("PLAIN_KEY", "")]
+
+    def test_key_containing_a_pipe(self, monkeypatch):
+        """Only the blob is base64 — the key may contain the '|' separator.
+
+        Splitting on the first pipe truncated the key at its first '|'; the
+        blob never contains one, so the split belongs on the right.
+        """
+        b = base64.b64encode("secret".encode("utf-16-le")).decode("ascii")
+        monkeypatch.setattr(
+            "credstore._enumerate.subprocess.run",
+            _mock_run(f'["a|b|{b}"]'),
+        )
+        result = _enumerate_wsl("credstore", with_values=True)
+        assert result == [("a|b", "secret")]

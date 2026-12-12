@@ -76,6 +76,13 @@ def _masked_input_unix() -> str:  # pyright: ignore[reportUnreachable]
         tty.setraw(fd)  # type: ignore[attr-defined]
         while True:
             ch = sys.stdin.read(1)
+            if ch == "":
+                # EOF (Ctrl-D on a raw terminal).  Reading returned an empty
+                # string, which ``ord()`` below cannot handle — the prompt
+                # crashed instead of ending the input.
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                break
             if ch in ("\r", "\n"):
                 sys.stdout.write("\r\n")
                 sys.stdout.flush()

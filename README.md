@@ -21,7 +21,7 @@ Every write is a **dual-write of `file` plus one live mechanism**:
 - where the keyring is supported and usable: **`file` + `keyring`**;
 - where it is not: **`file` + `env`**.
 
-Reads that need no master password (`get`, `inject`, the Python API) consult the live mechanism only — `keyring`, or `env` where there is no keyring. Consistency checks (`get -p`, the default listing) compare that copy with `file`.
+Reads that need no master password (`get`, `inject`, the Python API) consult the live mechanism — `keyring`, or `env` where there is no keyring. (`inject` falls back to `file` when the live mechanism has no copy; that path prompts for the master password.) Consistency checks (`get -p`, the default listing) compare that copy with `file`.
 
 ## Install
 
@@ -64,7 +64,7 @@ No configuration needed. Run `credstore set-password` to create the encrypted fi
 
 All secret entry uses masked input — each keystroke echoes `*`, paste works, the actual value is never displayed or logged.
 
-> **Interactive terminal required.** Every command except `status`, `remove`, and `uninject` reads from an interactive TTY (`@requires_tty`); run them from a real terminal, not a piped shell or CI step. `remove` runs headless: the keyring/env copy is deleted, and only the file cleanup waits for a terminal (see note ²).
+> **Interactive terminal required.** Every command except `status`, `remove`, `inject`, and `uninject` reads from an interactive TTY (`@requires_tty`); run them from a real terminal, not a piped shell or CI step. `remove` runs headless: the keyring/env copy is deleted, and only the file cleanup waits for a terminal (see note ²). `inject` runs headless too — it only needs a terminal when it has to read the encrypted file (see note ³).
 
 ### Setup
 
@@ -117,7 +117,7 @@ by trying the spellings that could have produced the stored name:
 | `inject KEY… [--shell]` | — ³ | Persist to system env: registry (Win) or shell profile (Unix). Reads the keyring or env; falls back to the file only when the key is missing there (prompts master pw) |
 | `uninject KEY… [--shell]` | — | Remove from system env (in env mode, from the env store too) |
 | `sync [KEY]` | prompted | Restore all (or just KEY) from file → keyring, or → env where no keyring is available. Disaster recovery |
-| `update-file [KEY] --keyring/--env` | required¹ | Update the file from the keyring or env; one of `--keyring`/`--env` is required. With KEY, update just that entry; without KEY, update every credential the source holds. `--keyring` is refused where no keyring is available, and its all-key form also needs keyring enumeration |
+| `update-file [KEY] [--keyring/--env]` | required¹ | Update the file from the keyring (the default) or env. With KEY, update just that entry; without KEY, update every credential the source holds. `--env` selects env explicitly; `--keyring` is refused where no keyring is available, and its all-key form also needs keyring enumeration |
 
 ¹ `set`, `copy`, `sync`, and `update-file` are gated up front — they refuse to run until the master key has been set (`credstore set-password`).
 ² `remove` prompts for the master key to clean the file copy; the keyring/env copy is removed regardless, including from a non-interactive shell, where the file copy is skipped with a notice. With no file yet (no `set-password` run) it prompts for nothing — there is nothing to clean up.
@@ -196,11 +196,11 @@ Invoke-Expression (credstore inject DEEPSEEK_API_KEY)  # PowerShell — activate
 ### Default (bare) Output
 
 ```
-  KEY                 KEYRING          FILE             ENV    STATUS
+  KEY                 FILE             KEYRING          ENV    STATUS
   ─────────────────── ──────────────   ──────────────   ────   ──────
   ANTHROPIC_API_KEY   ✔                ✔                —      synced
   DEEPSEEK_API_KEY    ✔                ✔                ≠      MISMATCH ⚠
-  OPENAI_API_KEY      —                ✔                —      file only
+  OPENAI_API_KEY      ✔                —                —      file only
   ─────────────────── ──────────────   ──────────────   ────   ──────
   3 credential(s) — synced: 1, file only: 1, mismatched: 1, env: 1
 ```
@@ -212,14 +212,14 @@ as the reference instead.
 
 | Column | Meaning |
 |--------|---------|
-| `KEYRING` | ✔ = stored in the keyring and matches the reference; `≠` = stored but differs; `—` = absent; `?` = this platform cannot list the keyring |
 | `FILE` | ✔ = stored in the encrypted file (the reference when readable); `?` = present but sealed under another spelling |
+| `KEYRING` | ✔ = stored in the keyring and matches the reference; `≠` = stored but differs; `—` = absent; `?` = this platform cannot list the keyring |
 | `ENV` | ✔ = set and matches the reference; `≠` = set but differs; `—` = not set |
 | `STATUS` | `synced`, `keyring only`, `file only`, `MISMATCH ⚠` (a present copy differs from the reference), or `in file` (`?` keyring — nothing can be compared) |
 
 An absent copy stays `—`; only a copy that is present and differs is `≠`.
 
-In **env mode** the first column is labelled `ENV FALLBACK` and lists the env
+In **env mode** the second column is labelled `ENV FALLBACK` and lists the env
 copies; statuses and tips refer to env instead of the keyring.
 
 > On **macOS** and **Linux** the keyring cannot be listed at all (no enumeration API), so the table shows `?` in that column, reports each credential as `in file`, and gives no per-key sync verdict or tip — whether the keyring holds the credential cannot be checked there. Key names appear in their canonical (upper-case) form, since the file does not preserve the original case (see [Key names in the file](#key-names-in-the-file)). Only **Windows** and **WSL** enumerate Credential Manager directly.
@@ -426,7 +426,7 @@ Bump `version` in `pyproject.toml`, commit, then push a tag with the same
 version:
 
 ```bash
-git tag -a v0.11.1 -m "credstore 0.11.1" && git push origin v0.11.1
+git tag -a v0.11.4 -m "credstore 0.11.4" && git push origin v0.11.4
 ```
 
 `.github/workflows/publish.yml` fails unless the tag matches the package

@@ -1,8 +1,9 @@
 """KeyutilsBackend — Linux kernel keyring via ctypes.
 
-Used on headless Linux (no D-Bus / SecretService) as a fallback system
-keyring.  Calls ``add_key`` and ``keyctl`` syscalls directly through libc
-— zero Python dependencies beyond stdlib.
+credstore's Linux keyring backend, desktop and headless alike.  Calls
+``add_key`` and ``keyctl`` syscalls directly through libc — zero Python
+dependencies beyond stdlib.  Where the kernel keyring is unusable (keyctl
+blocked by seccomp or container policy), credstore degrades to env mode.
 
 Keys are stored in the **persistent keyring** (``@p``, per-UID, survives
 logouts).  Each credential is a ``"user"`` key with description
@@ -51,8 +52,8 @@ if platform.system() == "Linux":
 # Both are called via syscall() to avoid glibc wrapper availability issues.
 # An unsupported machine must NOT default to a foreign table — guessing
 # x86_64 numbers on ARM would address the wrong kernel interfaces.
-# ``_check_viable`` rejects these architectures so the backend stack
-# degrades to the cryptfile fallback instead.
+# ``_check_viable`` rejects these architectures so credstore degrades to
+# env mode instead.
 
 #: ``platform.machine()`` spellings that name the same instruction set on
 #: non-Linux platforms (macOS/Windows report "AMD64"/"arm64").  Same Linux
@@ -132,8 +133,7 @@ def _check_viable() -> str | None:
     if _SYS_add_key is None or _SYS_KEYCTL is None:
         return (
             f"Unsupported CPU architecture {platform.machine()!r} — no "
-            "keyutils syscall table for this machine; use the cryptfile "
-            "backend instead"
+            "keyutils syscall table for this machine; using env mode instead"
         )
     assert _libc is not None  # guaranteed by platform check above
     # Probe: can we access the persistent keyring?

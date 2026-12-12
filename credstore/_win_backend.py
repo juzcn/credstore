@@ -21,6 +21,7 @@ from jaraco.classes import properties
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError, PasswordSetError
 
+from credstore._blob import decode_credential_blob
 from credstore._target import target_name
 
 logger = logging.getLogger("credstore.win_backend")
@@ -53,15 +54,10 @@ def _read_credential(target: str) -> str | None:
             return None
         raise
 
-    blob = cred.get("CredentialBlob") or b""
-    try:
-        return blob.decode("utf-16-le")
-    except UnicodeDecodeError:
-        try:
-            return blob.decode("utf-8")
-        except UnicodeDecodeError:
-            logger.debug("Failed to decode credential blob for %s", target)
-            return None
+    value = decode_credential_blob(cred.get("CredentialBlob") or b"")
+    if value is None:
+        logger.debug("Failed to decode credential blob for %s", target)
+    return value
 
 
 def _set_credential(target: str, username: str, password: str) -> bool:

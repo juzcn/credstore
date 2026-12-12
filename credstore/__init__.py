@@ -13,15 +13,21 @@ startup resolution works without a master password.
 
 Modules::
 
-    _store.py        CredentialStore + module-level API
-    _shell.py        Shell formatting helpers
-    _backend.py      Dual-write backends (file + keyring/env)
-    _envstore.py     env mechanism (no OS keyring)
-    _enumerate.py    Platform-specific credential enumeration
-    _config.py       Config file loading
-    _resolver.py     keyring: URI resolution
-    _tty.py          Masked terminal input
-    __main__.py      CLI (entry point)
+    _store.py             CredentialStore + module-level API
+    _shell.py             Shell formatting / environment persistence
+    _backend.py           Dual-write backends (file + keyring/env)
+    _envstore.py          env mechanism (no OS keyring)
+    _enumerate.py         Platform-specific credential enumeration
+    _config.py            Credential/env file path resolution
+    _platform.py          WSL detection
+    _target.py            Credential Manager target-name format
+    _blob.py              Credential Manager blob decoding
+    _win_backend.py       Windows Credential Manager backend
+    _wsl_backend.py       WSL → Credential Manager PowerShell bridge
+    _keyutils_backend.py  Linux kernel persistent-keyring backend
+    _resolver.py          keyring: URI resolution
+    _tty.py               Masked terminal input
+    __main__.py           CLI (entry point)
 
 Usage::
 

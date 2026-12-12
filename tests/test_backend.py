@@ -121,7 +121,7 @@ class TestGetSystemKeyring:
             assert backend._init_system() is mock_kr
 
     def test_dispatch_linux_keyutils_unavailable(self, monkeypatch):
-        """Native Linux but kernel keyring unusable → None (cryptfile-only)."""
+        """Native Linux but kernel keyring unusable → None (env mode)."""
         monkeypatch.setattr(backend, "is_wsl", lambda: False)
         monkeypatch.setattr(backend.os, "name", "posix")
         monkeypatch.setattr(backend.sys, "platform", "linux")
@@ -540,6 +540,21 @@ class TestReadCryptfileEntry:
         # keyring uses (service, username) — mock looks up username only.
         result = backend.read_cryptfile_entry("key", "test-pw", "svc")
         assert result == "secret123"
+
+    def test_recovers_a_case_variant_spelling(self, monkeypatch):
+        """The file folds option names, so a case-variant lookup must work.
+
+        read_cryptfile_entry used to pass the caller's spelling straight to
+        get_password, which fails the AEAD check; the rest of the code base
+        already recovered the sealed spelling through resolve_cryptfile_entry.
+        """
+        from ._mocks import MockCryptfileBackend
+
+        cf = MockCryptfileBackend({"key": "secret123"}, keyring_key="test-pw")
+        monkeypatch.setattr(backend, "_cryptfile", cf)
+        monkeypatch.setattr(backend, "has_master_key", lambda: True)
+
+        assert backend.read_cryptfile_entry("KEY", "test-pw", "svc") == "secret123"
 
     def test_refuses_to_unlock_when_no_file_exists(self, monkeypatch):
         """No master key → refuse, rather than *create* the file.

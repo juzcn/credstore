@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 
+from credstore._blob import decode_credential_blob
 from credstore._platform import is_wsl
 from credstore._target import key_from_target
 
@@ -149,7 +150,10 @@ def _enumerate_wsl(service: str, with_values: bool = False) -> list[tuple[str, s
     seen: set[str] = set()
     for entry in raw_entries:
         if "|" in entry:
-            key, b64_blob = entry.split("|", 1)
+            # Split from the RIGHT: the base64 blob cannot contain "|", but
+            # the key can.  Splitting on the first pipe truncated such a key
+            # at its first "|" and dropped the rest of the name.
+            key, b64_blob = entry.rsplit("|", 1)
         else:
             key, b64_blob = entry, ""
 
@@ -163,7 +167,7 @@ def _enumerate_wsl(service: str, with_values: bool = False) -> list[tuple[str, s
             except (ValueError, TypeError):
                 # Malformed base64 blob from the bridge — skip this entry.
                 continue
-            value = _decode_blob(blob)
+            value = decode_credential_blob(blob)
             if value is None:
                 continue
             entries.append((key, value))
@@ -171,26 +175,6 @@ def _enumerate_wsl(service: str, with_values: bool = False) -> list[tuple[str, s
             entries.append((key, ""))
 
     return entries
-
-
-# ── blob decoding ───────────────────────────────────────────────────
-
-
-def _decode_blob(blob: bytes) -> str | None:
-    """Decode a credential blob: UTF-16LE (credstore's write format), then UTF-8.
-
-    Returns None when neither decoding works (the blob is not text) —
-    such an entry is skipped rather than syncing opaque bytes into the
-    file.  Mirrors ``_enumerate_windows``' decode chain.
-    """
-    try:
-        return blob.decode("utf-16-le")
-    except UnicodeDecodeError:
-        pass
-    try:
-        return blob.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
 
 
 # ── public API ──────────────────────────────────────────────────────
@@ -288,15 +272,10 @@ def _enumerate_windows(
             continue
 
         if with_values:
-            # Decode the credential blob (UTF-16LE as written by credstore)
-            blob = cred.get("CredentialBlob", b"")
-            try:
-                value = blob.decode("utf-16")
-            except (UnicodeDecodeError, UnicodeError):
-                try:
-                    value = blob.decode("utf-8")
-                except (UnicodeDecodeError, UnicodeError):
-                    continue
+            # Decode the credential blob (UTF-16LE as written by credstore).
+            value = decode_credential_blob(cred.get("CredentialBlob", b""))
+            if value is None:
+                continue
             entries.append((key, value))
         else:
             # Keys only — never decode secret values for enumeration

@@ -18,21 +18,27 @@ Commands::
     credstore copy <src> <dst>    Copy a credential to a new key
     credstore (no command)       List credentials and compare every copy with the file
     credstore sync [KEY]         Restore all (or one) from the file to the keyring/env
-    credstore update-file [KEY]   Update the file from keyring/env
-                                  (--keyring|--env selects the source)
+    credstore update-file [KEY]   Update the file from the keyring (default)
+                                  or env (--env)
     credstore inject KEY...       Print shell export commands (for eval)
     credstore uninject KEY...     Print shell unset commands (cleanup)
 
 Module layout::
 
-    _store.py        CredentialStore + module-level API
-    _shell.py        Shell formatting (format_export / format_unset)
-    _backend.py      Dual-write backends + unlocked_cryptfile
-    _envstore.py     env mechanism (no OS keyring)
-    _enumerate.py    Platform-specific credential enumeration
-    _config.py       Config file loading + encrypted-file path resolution
-    _resolver.py     keyring: URI resolution
-    _tty.py          Masked terminal input (cross-platform)
+    _store.py             CredentialStore + module-level API
+    _shell.py             Shell formatting (format_export / format_unset)
+    _backend.py           Dual-write backends + unlocked_cryptfile
+    _envstore.py          env mechanism (no OS keyring)
+    _enumerate.py         Platform-specific credential enumeration
+    _config.py            Config path resolution
+    _platform.py          WSL detection
+    _target.py            Credential Manager target-name format
+    _blob.py              Credential Manager blob decoding
+    _win_backend.py       Windows Credential Manager backend
+    _wsl_backend.py       WSL → Credential Manager PowerShell bridge
+    _keyutils_backend.py  Linux kernel persistent-keyring backend
+    _resolver.py          keyring: URI resolution
+    _tty.py               Masked terminal input (cross-platform)
 """
 
 from __future__ import annotations
@@ -168,9 +174,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     update_p = sub.add_parser(
         "update-file",
-        help="Update the file from the keyring or env",
+        help="Update the file from the keyring (default) or env",
         description="Update the encrypted file with credentials from the "
-        "keyring (--keyring) or env (--env). With KEY, update just that "
+        "keyring (the default) or env (--env). With KEY, update just that "
         "entry. Without KEY, update every credential the source holds (the "
         "keyring must be enumerable on this platform). Requires the master "
         "password.",
@@ -181,23 +187,25 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="KEY",
         help="Credential key to update (omit to update every credential)",
     )
-    # The source is explicit: updating a rarely-used recovery path from the
-    # wrong mechanism is worse than refusing to guess.
-    update_source = update_p.add_mutually_exclusive_group(required=True)
+    # The keyring is the default source: it is the live mechanism on the
+    # platforms where one exists.  --env selects env explicitly; the two
+    # remain mutually exclusive.
+    update_source = update_p.add_mutually_exclusive_group()
     update_source.add_argument(
         "--keyring",
         dest="source",
         action="store_const",
         const="keyring",
-        help="Read the value(s) from the keyring",
+        help="Read the value(s) from the keyring (default)",
     )
     update_source.add_argument(
         "--env",
         dest="source",
         action="store_const",
         const="env",
-        help="Read the value from env",
+        help="Read the value(s) from env",
     )
+    update_p.set_defaults(source="keyring")
 
     inject_p = sub.add_parser(
         "inject",
@@ -247,16 +255,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    # Gate: 'set' / 'copy' / 'sync' / 'update-file' require the file to exist
-    if args.command in ("set", "copy", "sync", "update-file"):
-        store_mod.init_store()
-        if not backend_mod.has_master_key():
-            _err("master key not set.")
-            print("Run 'credstore set-password' first.", file=sys.stderr)
-            return 1
-
     # Dispatch via explicit routing (clearer than dict for argument-passing)
     try:
+        # Gate: 'set' / 'copy' / 'sync' / 'update-file' require the file to exist.
+        # Inside the try block so a backend-init failure (an unsupported
+        # platform, a broken cryptfile install) is reported like every other
+        # command error instead of escaping as a traceback.
+        if args.command in ("set", "copy", "sync", "update-file"):
+            store_mod.init_store()
+            if backend_mod.get_cryptfile() is None:
+                _err("encrypted-file backend not available.")
+                print("Install: pip install keyrings.cryptfile", file=sys.stderr)
+                return 1
+            if not backend_mod.has_master_key():
+                _err("master key not set.")
+                print("Run 'credstore set-password' first.", file=sys.stderr)
+                return 1
+
         if args.command is None:
             return _cmd_list()
         elif args.command == "set-password":
@@ -279,9 +294,9 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_inject(args.keys, args.shell)
         elif args.command == "uninject":
             return _cmd_uninject(args.keys, args.shell)
-        else:
-            parser.print_help()
-            return 1
+        # Every subcommand added to _build_parser() is handled above; argparse
+        # rejects an unknown name before dispatch, so there is no fallthrough.
+        raise AssertionError(f"unhandled command: {args.command!r}")
     except KeyboardInterrupt:
         print("\nCancelled.")
         return 130
@@ -413,6 +428,7 @@ def _cmd_set_password() -> int:
     pw1 = masked_input("New master password: ")
     if len(pw1) < 8:
         del pw1
+        del old_data
         _err("password must be at least 8 characters.")
         return 1
 
@@ -420,6 +436,7 @@ def _cmd_set_password() -> int:
     if pw1 != pw2:
         del pw2
         del pw1
+        del old_data
         _err("passwords do not match.")
         return 1
     del pw2
@@ -432,11 +449,19 @@ def _cmd_set_password() -> int:
     del pw1
 
     if not backend_mod.has_master_key():
+        del old_data
         _err("could not initialize the encrypted-file backend.")
+        if is_change:
+            print(
+                f"The old file is kept at {crypt_path}.bak and still opens "
+                "with the old password.",
+                file=sys.stderr,
+            )
         return 1
 
     cf_new = backend_mod.get_cryptfile()
     if cf_new is None:
+        del old_data
         _err("encrypted-file backend lost after init — aborting.")
         return 1
 
@@ -515,13 +540,9 @@ def _cmd_set(key: str) -> int:
     process still exported the old one — an environment variable is what a
     child process reads, not the keyring.  In env mode the live write above
     already updates the env store.
-    """
-    cf = backend_mod.get_cryptfile()
-    if cf is None:
-        _err("encrypted-file backend not available.")
-        print("Install: pip install keyrings.cryptfile", file=sys.stderr)
-        return 1
 
+    The cryptfile backend's presence is guaranteed by the ``main()`` gate.
+    """
     print(f"Enter secret for '{key}' (paste then press Enter):")
     try:
         secret = masked_input("")
@@ -552,14 +573,7 @@ def _cmd_set(key: str) -> int:
     try:
         store_mod.set_credential(key, secret)
     except Exception as exc:  # noqa: BLE001 — report any write failure to the user
-        # Rollback: remove from the file
-        try:
-            with backend_mod.unlocked_cryptfile(master_pw) as cf:
-                cf.delete_password(store_mod.DEFAULT_SERVICE, key)
-        except Exception:  # noqa: BLE001, S110 — rollback is best effort
-            # The original write error is what gets reported; a failed
-            # rollback must not mask it.
-            pass
+        _remove_file_entry(master_pw, key)
         del secret
         del master_pw
         _err(str(exc))
@@ -761,29 +775,47 @@ def _cmd_inject(keys: list[str], shell: str) -> int:
     prompts for the master password) needs a terminal.
     """
     for key in keys:
+        keyring_available = backend_mod.get_system_keyring() is not None
+        where = "keyring" if keyring_available else "env"
         value = store_mod.get_credential(key)
-        if value is None and backend_mod.get_system_keyring() is None:
-            # No keyring and no environment copy: read from the encrypted
-            # file. Needs the master password, which can only be read
-            # interactively.
-            if not sys.stdin.isatty():
-                _err(
-                    f"'{key}' is only in the encrypted file; reading it "
-                    "requires an interactive terminal."
-                )
-                return 1
-            master_pw = masked_input("Master password (for the encrypted file): ")
+
+        if value is None and backend_mod.has_master_key():
+            # File-only recovery: the live mechanism has no copy, but the
+            # encrypted file does.  Check the file's option names first (they
+            # are readable without the master password) so a typo does not
+            # prompt for a password that can only fail.
+            cf = backend_mod.get_cryptfile()
             try:
-                value = backend_mod.read_cryptfile_entry(
-                    key, master_pw, store_mod.DEFAULT_SERVICE
-                )
-            except Exception as exc:  # noqa: BLE001 — reported as "not found"
+                in_file = cf is not None and key.upper() in {
+                    known.upper() for known in store_mod._read_cryptfile_keys(cf)
+                }
+            except Exception:  # noqa: BLE001 — unreadable file: not found
+                in_file = False
+            if in_file:
+                if not sys.stdin.isatty():
+                    _err(
+                        f"'{key}' is only in the encrypted file; reading it "
+                        "requires an interactive terminal."
+                    )
+                    return 1
+                master_pw = masked_input("Master password (for the encrypted file): ")
+                try:
+                    value = backend_mod.read_cryptfile_entry(
+                        key, master_pw, store_mod.DEFAULT_SERVICE
+                    )
+                except ValueError:
+                    # The file exists and holds the entry; the password did not
+                    # unlock it.  Reported as a password error, not as "missing".
+                    del master_pw
+                    _err("incorrect master password.")
+                    return 1
+                except Exception as exc:  # noqa: BLE001 — reported to the user
+                    del master_pw
+                    _err(f"could not read '{key}' from the encrypted file: {exc}")
+                    return 1
                 del master_pw
-                _err(f"'{key}' not found in env or the file: {exc}")
-                return 1
-            del master_pw
+
         if value is None:
-            where = "keyring" if backend_mod.get_system_keyring() is not None else "env"
             _err(
                 f"'{key}' is not stored in the {where}.\n"
                 f"Store it first: credstore set {key}"
@@ -795,7 +827,7 @@ def _cmd_inject(keys: list[str], shell: str) -> int:
         # under the env store's reversible CREDSTORE_KEY_* encoding; printing
         # the raw key produced an export line that could not be eval'd.
         name = _envstore.env_var_name(key)
-        if backend_mod.get_system_keyring() is None:
+        if not keyring_available:
             # env is the live mechanism here.  Persisting the value makes
             # the next read password-free; the profile-source line that
             # `persist_key` would add is already managed by _envstore.
@@ -839,24 +871,37 @@ def _cmd_uninject(keys: list[str], shell: str) -> int:
 def _print_inject_activation(shell: str, key: str) -> None:
     """Tell the user how to activate the key in their current shell."""
     fmt = resolve_shell(shell)
-    if os.name == "nt":
-        if fmt == "powershell":
-            print(
-                f"# Restart PowerShell, or: Invoke-Expression (credstore inject {key})",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                f"# Restart cmd, or:"
-                f" FOR /F \"delims=\" %i IN ('credstore inject {key}') DO %i",
-                file=sys.stderr,
-            )
+    if fmt == "powershell":
+        print(
+            f"# Restart PowerShell, or: Invoke-Expression (credstore inject {key})",
+            file=sys.stderr,
+        )
+    elif fmt == "cmd" and os.name == "nt":
+        print(
+            f"# Restart cmd, or:"
+            f" FOR /F \"delims=\" %i IN ('credstore inject {key}') DO %i",
+            file=sys.stderr,
+        )
     else:
-        # Unix: _detect_shell() always returns "bash"
+        # bash/zsh — on Unix the detected shell, on Windows an explicit
+        # --shell bash (e.g. Git Bash).
         print(f'# Run: eval "$(credstore inject {key})"', file=sys.stderr)
 
 
 # ── encrypted-file helpers (CLI layer — master key is only typed here) ───
+
+
+def _remove_file_entry(master_pw: str, key: str) -> None:
+    """Best-effort rollback: delete *key* from the encrypted file.
+
+    Used when the file write succeeded but the live-mechanism write failed.
+    The caller reports the original error; a failed rollback must not mask it.
+    """
+    try:
+        with backend_mod.unlocked_cryptfile(master_pw) as cf:
+            cf.delete_password(store_mod.DEFAULT_SERVICE, key)
+    except Exception:  # noqa: BLE001, S110 — rollback is best effort
+        pass
 
 
 def _cryptfile_holds(cf, key: str, secret: str) -> bool:
@@ -912,7 +957,16 @@ def _delete_from_cryptfile(key: str) -> str:
         try:
             result = "absent"  # nothing found to remove — a no-op, not an error
             with backend_mod.unlocked_cryptfile(master_pw) as cf:
-                if cf.get_password(store_mod.DEFAULT_SERVICE, key) is not None:
+                # Presence is decided from the INI option names, not by
+                # decrypting the entry: the file folds option names to lower
+                # case, so a key whose sealed spelling differs in case raises
+                # a MAC error on get_password() even though the entry is
+                # there.  Deletion itself only needs the option name, which
+                # the same folding makes case-insensitive — so this removes
+                # the entry instead of reporting a bogus cleanup failure.
+                if key.upper() in {
+                    known.upper() for known in store_mod._read_cryptfile_keys(cf)
+                }:
                     cf.delete_password(store_mod.DEFAULT_SERVICE, key)
                     result = "removed"
             return result
@@ -999,43 +1053,44 @@ def _cmd_copy(source: str, dest: str) -> int:
     If *dest* was previously injected into the system environment
     (``credstore inject``), the new value is re-injected so all three
     mechanisms stay consistent: keyring == file == env.
+
+    The cryptfile backend's presence is guaranteed by the ``main()`` gate.
     """
     if source == dest:
         _err("source and destination are the same.")
         return 1
 
-    cf = backend_mod.get_cryptfile()
-    if cf is None:
-        _err("encrypted-file backend not available.")
-        print("Install: pip install keyrings.cryptfile", file=sys.stderr)
-        return 1
-
-    # 1. Read source (live mechanism first; file recovery without one)
+    # 1. Read source (live mechanism first; file recovery in env mode, where
+    #    env is the only live copy and the file may still hold the secret).
     secret = store_mod.get_credential(source)
     fallback = backend_mod.get_system_keyring() is None
     where = "env" if fallback else "keyring"
+    master_pw: str | None = None
     if secret is None:
         if not fallback:
             _err(f"source credential '{source}' not found in {where}.")
             return 1
-        master_pw_probe = masked_input("Master password (for the encrypted file): ")
+        master_pw = masked_input("Master password (for the encrypted file): ")
         try:
             secret = backend_mod.read_cryptfile_entry(
-                source, master_pw_probe, store_mod.DEFAULT_SERVICE
+                source, master_pw, store_mod.DEFAULT_SERVICE
             )
-        except Exception as exc:  # noqa: BLE001 — reported as "not found"
-            del master_pw_probe
-            _err(
-                f"source credential '{source}' not found in {where} or the file: {exc}"
-            )
+        except ValueError:
+            del master_pw
+            _err("incorrect master password.")
             return 1
-        del master_pw_probe
+        except Exception as exc:  # noqa: BLE001 — reported to the user
+            del master_pw
+            _err(f"source credential '{source}' could not be read from the file: {exc}")
+            return 1
         if secret is None:
+            del master_pw
             _err(f"source credential '{source}' not found in {where} or the file.")
             return 1
 
     print(f"Copying '{source}' → '{dest}'")
-    master_pw = masked_input("Master password (for the encrypted file): ")
+    if master_pw is None:
+        master_pw = masked_input("Master password (for the encrypted file): ")
 
     # 2 + 3. Write the file first, and decide idempotency from BOTH
     # mechanisms.  The keyring alone is not enough: a credential can be
@@ -1070,13 +1125,7 @@ def _cmd_copy(source: str, dest: str) -> int:
     try:
         store_mod.set_credential(dest, secret)
     except Exception as exc:  # noqa: BLE001 — report any write failure to the user
-        try:
-            with backend_mod.unlocked_cryptfile(master_pw) as cf:
-                cf.delete_password(store_mod.DEFAULT_SERVICE, dest)
-        except Exception:  # noqa: BLE001, S110 — rollback is best effort
-            # The original write error is what gets reported; a failed
-            # rollback must not mask it.
-            pass
+        _remove_file_entry(master_pw, dest)
         del secret
         del master_pw
         _err(str(exc))
@@ -1085,9 +1134,21 @@ def _cmd_copy(source: str, dest: str) -> int:
     # 5. Re-inject to env if dest was previously injected (keep all three
     #    mechanisms equal).  In env mode step 4 already persisted it, and
     #    `is_injected` would just read the value back out of our own store.
+    #    A failure here must not undo the copy or report it as failed — the
+    #    two primary mechanisms were written successfully; the stale
+    #    environment copy is reported so the user can retry it.
     was_injected = not fallback and is_injected(dest)
     if was_injected:
-        persist_key(dest, secret)
+        try:
+            persist_key(dest, secret)
+        except Exception as exc:  # noqa: BLE001 — auxiliary copy
+            was_injected = False
+            print(
+                f"Warning: '{dest}' is injected into the environment but its "
+                f"copy could not be updated ({exc}); the variable still holds "
+                f"the previous value. Re-run 'credstore inject {dest}' to retry.",
+                file=sys.stderr,
+            )
 
     del secret
     del master_pw
@@ -1166,7 +1227,11 @@ def _cmd_list() -> int:
             key = _envstore.key_from_env_var(name) or name
             if key.upper() in known_upper:
                 primary_keys.add(key)
-    else:
+    elif enumerable:
+        # Only platforms with a list API are enumerated.  Calling the
+        # enumerator where it cannot work printed a "re-run set for every
+        # credential" hint on every bare `credstore` invocation — guidance the
+        # listing itself already gives, more precisely, below.
         entries = _enumerate_system_keyring(
             store_mod.DEFAULT_SERVICE, with_values=False
         )
@@ -1210,7 +1275,6 @@ def _cmd_list() -> int:
                     primary_keys,
                     cryptfile_keys,
                     env_keys,
-                    cryptfile_exists,
                     cf_ctx,
                     enumerable,
                     env_fallback,
@@ -1221,7 +1285,6 @@ def _cmd_list() -> int:
                 primary_keys,
                 cryptfile_keys,
                 env_keys,
-                cryptfile_exists,
                 None,
                 enumerable,
                 env_fallback,
@@ -1372,25 +1435,26 @@ def _print_credential_table_safe(
     keyring_keys: set[str],
     cryptfile_keys: set[str],
     env_keys: set[str],
-    cryptfile_exists: bool,
     cf_ctx,  # unlocked cryptfile or None
     enumerable: bool = True,
     env_primary: bool = False,
 ) -> None:
     """Print a formatted table of credentials with sync status.
 
-    Shows five columns: KEY, KEYRING (or ENV FALLBACK in env mode), FILE,
-    ENV, STATUS.  FILE is the reference — or the live mechanism for a key
-    without a readable file copy — and the other columns say whether their
-    copy matches it.  *enumerable* False (macOS, Linux) leaves the keyring
-    column unknown — see ``_classify_credential_row``.
+    Columns, in display order: KEY, FILE, KEYRING (or ENV FALLBACK in env
+    mode), ENV, STATUS.  FILE is the reference — or the live mechanism for a
+    key without a readable file copy — and the other columns say whether
+    their copy matches it.  *enumerable* False (macOS, Linux) leaves the
+    keyring column unknown — see ``_classify_credential_row``.
     Memory-safe: retrieves values ONE at a time for comparison.
     """
     key_width = max(len(k) for k in all_keys) + 2
     primary_header = "ENV FALLBACK    " if env_primary else "KEYRING         "
 
     print()
-    header = f"  {'KEY':<{key_width}} {primary_header} FILE             ENV    STATUS"
+    header = (
+        f"  {'KEY':<{key_width}} {'FILE':<14}   {primary_header}{'ENV':<4}   STATUS"
+    )
     sep = f"  {'─' * (key_width - 2):─<{key_width}} ──────────────   ──────────────   ────   ──────"
     print(header)
     print(sep)
@@ -1428,7 +1492,7 @@ def _print_credential_table_safe(
             counts[delta] += 1
 
         print(
-            f"  {key:<{key_width}} {ring_mark:<13}   {crypt_mark:<14}   {env_mark:<4}   {status}"
+            f"  {key:<{key_width}} {crypt_mark:<14}   {ring_mark:<13}   {env_mark:<4}   {status}"
         )
 
     print(sep)
@@ -1453,41 +1517,6 @@ def _print_credential_table_safe(
         print("  The keyring cannot be listed on this platform, so '?' means its")
         print("  contents are unknown here — credentials are shown from the")
         print("  encrypted file. Only Windows and WSL enumerate the keyring.")
-
-    _print_list_tips(
-        counts["ring_only"], counts["crypt_only"], cryptfile_exists, env_primary
-    )
-    print()
-
-
-def _print_list_tips(
-    ring_only: int,
-    crypt_only: int,
-    cryptfile_exists: bool,
-    env_primary: bool = False,
-) -> None:
-    """Print context-sensitive sync tips."""
-    if ring_only > 0:
-        if env_primary:
-            print()
-            print(f"  Tip: run 'credstore update-file --env' to sync {ring_only}")
-            print("  credential(s) from env into the encrypted file.")
-        elif cryptfile_exists:
-            print()
-            print("  Tip: run 'credstore update-file KEY --keyring' once per key")
-            print(f"  to sync {ring_only} missing credential(s) into the file.")
-        else:
-            print()
-            print("  Tip: run 'credstore set-password' to enable the encrypted file,")
-            print(
-                f"  then 'credstore update-file KEY --keyring' for each of the "
-                f"{ring_only} credential(s)."
-            )
-    elif crypt_only > 0:
-        target = "env" if env_primary else "keyring"
-        print()
-        print(f"  Tip: run 'credstore sync' to restore {crypt_only}")
-        print(f"  credential(s) from the file back to the {target}.")
 
 
 @requires_tty
@@ -1543,17 +1572,20 @@ def _cmd_sync(key: str | None = None) -> int:
 def _cmd_update_file(key: str | None, source: str) -> int:
     """Update the encrypted file from the keyring or env.
 
-    *source* is ``"keyring"`` or ``"env"`` (the CLI requires one).  With
-    *key*, only that entry is rewritten; without it, every credential the
-    source holds is written.  A missing keyring — or one that cannot be
-    enumerated, for an all-key update — is an error: the command has nothing
-    to read.
+    *source* is ``"keyring"`` (the CLI default) or ``"env"``.  With *key*,
+    only that entry is rewritten; without it, every credential the source
+    holds is written.  A missing keyring — or one that cannot be enumerated,
+    for an all-key update — is an error: the command has nothing to read.
     """
     backend_mod.init_backend()
 
     if source == "keyring":
         if backend_mod.get_system_keyring() is None:
             _err("keyring backend not available.")
+            print(
+                "Use '--env' to update the file from the environment instead.",
+                file=sys.stderr,
+            )
             return 1
         if key is None and not enumeration_supported():
             # "All" needs the keyring's list API; per-key reads do not.

@@ -21,7 +21,7 @@ credstore 通过三个机制管理凭据：
 - 系统支持并可用 keyring：**`file` + `keyring`**；
 - 不支持：**`file` + `env`**。
 
-无需主密码的读取（`get`、`inject`、Python API）只访问实时机制——`keyring`，或没有 keyring 时的 `env`。一致性校验（`get -p`、默认列表）则将该副本与 `file` 比较。
+无需主密码的读取（`get`、`inject`、Python API）访问实时机制——`keyring`，或没有 keyring 时的 `env`。（`inject` 在实时机制没有副本时会回退读取 `file`，该路径会询问主密码。）一致性校验（`get -p`、默认列表）则将该副本与 `file` 比较。
 
 ## 安装
 
@@ -58,7 +58,7 @@ PyPI 最新版。不带 `--force` 的 `uv tool install credstore` 在工具已�
 
 所有密钥输入均使用脱敏输入——每次按键回显 `*`，支持粘贴，实际值从不显示、不落日志。
 
-> **需要交互式终端。** 除 `status`、`remove` 和 `uninject` 外，所有命令都要求交互式 TTY（`@requires_tty`）；请在真实终端中运行，而不是管道或 CI 步骤。`remove` 可在无终端环境运行：keyring/env 副本照样删除，只有 file 清理需要终端（见注²）。
+> **需要交互式终端。** 除 `status`、`remove`、`inject` 和 `uninject` 外，所有命令都要求交互式 TTY（`@requires_tty`）；请在真实终端中运行，而不是管道或 CI 步骤。`remove` 可在无终端环境运行：keyring/env 副本照样删除，只有 file 清理需要终端（见注²）。`inject` 也可在无终端环境运行——仅当需要读取加密文件时才要求终端（见注³）。
 
 ### 初始化
 
@@ -101,7 +101,7 @@ key 在 keyring 中是**区分大小写**的。加密文件里则不然：`keyri
 | `inject KEY… [--shell]` | — ³ | 持久化到系统环境：注册表（Win）或 shell 配置文件（Unix）。读 keyring 或 env；仅当那里没有该 key 时才回退读取 file（询问主密码） |
 | `uninject KEY… [--shell]` | — | 从系统环境中移除（env 模式下同时从 env 存储中移除） |
 | `sync [KEY]` | 询问 | 从 file 恢复全部（或仅 KEY）→ keyring；无 keyring 时 → env。灾难恢复 |
-| `update-file [KEY] --keyring/--env` | 必需¹ | 用 keyring 或 env 更新 file；必须指定 `--keyring` 或 `--env`。给出 KEY 时只更新该条目；省略 KEY 时更新来源中的全部凭据。无可用 keyring 时拒绝 `--keyring`；其全量形式还要求平台能枚举 keyring |
+| `update-file [KEY] [--keyring/--env]` | 必需¹ | 用 keyring（默认）或 env 更新 file。给出 KEY 时只更新该条目；省略 KEY 时更新来源中的全部凭据。`--env` 显式选择 env；无可用 keyring 时拒绝 `--keyring`；其全量形式还要求平台能枚举 keyring |
 
 ¹ `set`、`copy`、`sync` 和 `update-file` 前置门控——主密码未设置前（`credstore set-password`）拒绝运行。
 ² `remove` 会询问主密码以清理 file 副本；keyring/env 副本无论如何都会删除——包括在非交互式 shell 中，此时 file 副本会被跳过并给出提示。若尚无 file（未运行过 `set-password`），则不会询问任何密码——没有需要清理的内容。
@@ -158,11 +158,11 @@ Invoke-Expression (credstore inject DEEPSEEK_API_KEY)  # PowerShell — 立即�
 ### 默认（无命令）输出
 
 ```
-  KEY                 KEYRING          FILE             ENV    STATUS
+  KEY                 FILE             KEYRING          ENV    STATUS
   ─────────────────── ──────────────   ──────────────   ────   ──────
   ANTHROPIC_API_KEY   ✔                ✔                —      synced
   DEEPSEEK_API_KEY    ✔                ✔                ≠      MISMATCH ⚠
-  OPENAI_API_KEY      —                ✔                —      file only
+  OPENAI_API_KEY      ✔                —                —      file only
   ─────────────────── ──────────────   ──────────────   ────   ──────
   3 credential(s) — synced: 1, file only: 1, mismatched: 1, env: 1
 ```
@@ -173,14 +173,14 @@ Invoke-Expression (credstore inject DEEPSEEK_API_KEY)  # PowerShell — 立即�
 
 | 列 | 含义 |
 |----|------|
-| `KEYRING` | ✔ = 已存入 keyring 且与真值一致；`≠` = 已存入但不一致；`—` = 不存在；`?` = 本平台无法枚举 keyring |
 | `FILE` | ✔ = 已存入加密文件（可读时即为真值）；`?` = 存在，但以另一种拼写封存 |
+| `KEYRING` | ✔ = 已存入 keyring 且与真值一致；`≠` = 已存入但不一致；`—` = 不存在；`?` = 本平台无法枚举 keyring |
 | `ENV` | ✔ = 已设置且与真值一致；`≠` = 已设置但不一致；`—` = 未设置 |
 | `STATUS` | `synced`（已同步）、`keyring only`、`file only`、`MISMATCH ⚠`（某个存在的副本与真值不一致）或 `in file`（keyring 为 `?`，无法比对） |
 
 缺省的副本仍显示 `—`；只有存在且不一致的副本才显示 `≠`。
 
-在 **env 模式**下，第一列改标为 `ENV FALLBACK`，列出 `env` 中的副本；状态与提示也改为针对 `env`。
+在 **env 模式**下，第二列改标为 `ENV FALLBACK`，列出 `env` 中的副本；状态与提示也改为针对 `env`。
 
 > 在 **macOS** 和 **Linux** 上 keyring 完全无法枚举（无列表 API），因此该列显示 `?`、每行状态为 `in file`，并且不给出逐 key 的同步结论与提示——在这些平台上无法确认 keyring 里是否有该凭据。key 名称显示为规范形式（大写），因为文件不保留原始大小写（见[文件中的 key 名称](#文件中的-key-名称)）。只有 **Windows** 和 **WSL** 会直接枚举凭据管理器。
 
@@ -368,7 +368,7 @@ CI 在 Windows、macOS、Linux 上跑测试（`.github/workflows/ci.yml`），�
 改 `pyproject.toml` 里的 `version`，提交，然后推一个同名 tag：
 
 ```bash
-git tag -a v0.11.1 -m "credstore 0.11.1" && git push origin v0.11.1
+git tag -a v0.11.4 -m "credstore 0.11.4" && git push origin v0.11.4
 ```
 
 `.github/workflows/publish.yml` 会校验 tag 与包版本完全一致，不一致直接失败；通过后经 trusted publishing 上传到 PyPI。

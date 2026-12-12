@@ -107,8 +107,13 @@ def init_backend(password: str | None = None) -> None:
     if _system_keyring is None:
         _system_keyring = _init_system()
 
-    # Init cryptfile (may need password)
-    _init_cryptfile(password)
+    # Init cryptfile (may need password).  An already-constructed cryptfile
+    # object is kept: re-creating it on every diagnostic call is wasted work,
+    # and it silently LOCKED a store the caller had unlocked (a fresh
+    # CryptFileKeyring starts with keyring_key unset).  A password still
+    # re-initialises it, which is how `_cmd_list` unlocks the file.
+    if _cryptfile is None or password is not None:
+        _init_cryptfile(password)
 
     # Report status
     if has_master_key():
@@ -455,7 +460,14 @@ def read_cryptfile_entry(
     """Read a single credential from the cryptfile.
 
     Returns the secret value, or None if not found.
-    Raises ``ValueError`` if the master password is wrong.
+    Raises ``ValueError`` if the master password is wrong, or if the entry is
+    sealed under a spelling none of the candidates reproduce.
+
+    The lookup uses ``_store.resolve_cryptfile_entry``, so a key that differs
+    from the sealed spelling only in case (the file folds option names to
+    lower case) is still found — the same recovery ``sync`` and the listing
+    perform.  Without it, callers such as ``inject`` and ``get -p`` failed on
+    exactly the entries the file cannot name verbatim.
 
     Caller is responsible for ``del``-ing the returned secret.
     """
@@ -463,5 +475,9 @@ def read_cryptfile_entry(
     if cf is None:
         return None
 
+    # Imported lazily: _store imports this module at import time.
+    from credstore._store import resolve_cryptfile_entry
+
     with unlocked_cryptfile(master_password) as cf_ctx:
-        return cf_ctx.get_password(service, key)
+        entry = resolve_cryptfile_entry(cf_ctx, key, service)
+        return None if entry is None else entry[1]

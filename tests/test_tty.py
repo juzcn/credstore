@@ -166,6 +166,11 @@ class TestMaskedInputUnix:
         result = self._run_unix(["\r"])
         assert result == ""
 
+    def test_eof_ends_input(self):
+        """Ctrl-D (EOF) ends the input instead of crashing on ord('')."""
+        result = self._run_unix(["a", "b", ""])
+        assert result == "ab"
+
     def test_restores_terminal_settings_on_exception(self):
         self.mock_read.side_effect = OSError("broken pipe")
         with pytest.raises(OSError, match="broken pipe"):

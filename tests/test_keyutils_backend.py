@@ -63,8 +63,7 @@ class TestCheckViable:
         """Unknown CPU architecture → error message (no x86_64 guess).
 
         Guessing a foreign syscall table would address the wrong kernel
-        interfaces on ARM — reject instead so the stack degrades to the
-        cryptfile backend.
+        interfaces on ARM — reject instead so credstore degrades to env mode.
         """
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("credstore._keyutils_backend.is_wsl", lambda: False)
@@ -113,7 +112,7 @@ class TestKeyutilsBackendPriority:
             _ = KeyutilsBackend.priority
 
     def test_unsupported_arch_priority_raises(self, monkeypatch):
-        """Unknown CPU architecture → backend skipped (cryptfile fallback)."""
+        """Unknown CPU architecture → backend skipped (env-mode fallback)."""
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("credstore._keyutils_backend.is_wsl", lambda: False)
         monkeypatch.setattr("credstore._keyutils_backend._SYS_add_key", None)

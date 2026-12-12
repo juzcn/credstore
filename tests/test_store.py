@@ -624,8 +624,8 @@ class TestStoreModuleApi:
         assert sm.exists_credential("anything") is False
 
     def test_get_backend_name_module(self, monkeypatch):
-        """get_backend_name() returns a string."""
-        monkeypatch.setattr(be, "get_active_backend_name", lambda: "test-backend")
+        """get_backend_name() returns the initialised backend's name."""
+        monkeypatch.setattr(be, "get_backend_info", lambda: {"backend": "test-backend"})
         assert sm.get_backend_name() == "test-backend"
 
     def test_check_backend_module(self, monkeypatch):

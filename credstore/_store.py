@@ -29,6 +29,36 @@ DEFAULT_SERVICE = "credstore"
 _store: CredentialStore | None = None
 
 
+def _env_spellings() -> dict[str, str]:
+    """Original credential spellings the environment holds, keyed by case.
+
+    A bare-name variable (``DEEPSEEK_API_KEY``) keeps the spelling the user
+    stored; the cryptfile folds its option names, so the environment is the
+    only source of the original case.  Escaped (``CREDSTORE_KEY_*``) variables
+    decode back to their key.  Ordinary environment variables are included
+    too — callers only consult entries for keys they already know about.
+    """
+    spellings: dict[str, str] = {}
+    for name in _envstore.names():
+        key = _envstore.key_from_env_var(name) or name
+        spellings.setdefault(key.upper(), key)
+    return spellings
+
+
+def _file_keys_or_empty(cf, service: str) -> list[str]:
+    """File keys, or [] when the file is malformed or half-written.
+
+    The key names are unencrypted, so reading them never needs the master
+    password — but a broken file must not break a listing that env can still
+    answer.
+    """
+    try:
+        return _read_cryptfile_keys(cf, service)
+    except Exception:
+        logger.debug("could not read file keys", exc_info=True)
+        return []
+
+
 class CredentialStore:
     """Dual-write credential storage."""
 
@@ -95,25 +125,14 @@ class CredentialStore:
         keys = list(_envstore.list_keys())
         seen = {key.upper() for key in keys}
 
-        # Original spellings, case-insensitively indexed — bare names are only
-        # claimed when a key the file knows about matches them.
-        spellings: dict[str, str] = {}
-        for name in _envstore.names():
-            key = _envstore.key_from_env_var(name) or name
-            spellings.setdefault(key.upper(), key)
-
         cf = _be.get_cryptfile()
         if cf is None:
             return keys
-        try:
-            cryptfile_keys = _read_cryptfile_keys(cf, self._service)
-        except Exception:
-            # A malformed or half-written file must not break the listing;
-            # the env-store keys above are still answers.
-            logger.debug("could not read file keys", exc_info=True)
-            return keys
 
-        for key in cryptfile_keys:
+        # Original spellings, case-insensitively indexed — bare names are only
+        # claimed when a key the file knows about matches them.
+        spellings = _env_spellings()
+        for key in _file_keys_or_empty(cf, self._service):
             if key.upper() in seen:
                 continue
             seen.add(key.upper())
@@ -288,19 +307,8 @@ class CredentialStore:
         # Original spellings, case-insensitively indexed — the cryptfile folds
         # names to upper case, and writing back needs the spelling it was
         # sealed with.
-        spellings: dict[str, str] = {}
-        for name in _envstore.names():
-            key = _envstore.key_from_env_var(name) or name
-            spellings.setdefault(key.upper(), key)
-
-        try:
-            file_keys = _read_cryptfile_keys(cf, self._service)
-        except Exception:
-            # A malformed file must not hide the environment-only keys
-            # above; it just cannot contribute its own names.
-            logger.debug("could not read file keys", exc_info=True)
-            file_keys = []
-        for key in file_keys:
+        spellings = _env_spellings()
+        for key in _file_keys_or_empty(cf, self._service):
             add(spellings.get(key.upper(), key))
         return keys
 
@@ -531,7 +539,14 @@ def sync_file_from_environment(master_password: str) -> tuple[int, list[str]]:
 
 
 def get_backend_name() -> str:
-    return _be.get_active_backend_name()
+    """Return the active backend description.
+
+    Goes through ``get_backend_info()`` so the platform backends are
+    initialised first: ``get_active_backend_name()`` only reads the module
+    globals, and on the first call in a fresh process they are all ``None`` —
+    the documented "keyring + file (dual-write)" answer came back as "none".
+    """
+    return _be.get_backend_info()["backend"]
 
 
 def check_backend() -> dict:
