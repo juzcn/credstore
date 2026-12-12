@@ -15,7 +15,7 @@ from ._mocks import MockCryptfileBackend, MockKeyringBackend
 
 @pytest.fixture
 def in_mem_store() -> dict:
-    """Empty in-memory dict for system keyring mock."""
+    """Empty in-memory dict for the keyring mock."""
     return {}
 
 
@@ -27,7 +27,7 @@ def in_mem_cryptfile() -> dict:
 
 @pytest.fixture
 def in_mem_env() -> dict:
-    """Empty in-memory dict for the environment fallback."""
+    """Empty in-memory dict for env."""
     return {}
 
 
@@ -71,7 +71,7 @@ def base_backend(monkeypatch, in_mem_store, in_mem_cryptfile):
     # -- Prevent real init from running --
     monkeypatch.setattr(backend, "init_backend", lambda **kw: None)
 
-    # -- System keyring mock --
+    # -- Keyring mock --
     sk = MockKeyringBackend(in_mem_store)
     monkeypatch.setattr(backend, "get_system_keyring", lambda: sk)
     monkeypatch.setattr(backend, "_system_keyring", sk)
@@ -184,7 +184,7 @@ def cli_store(monkeypatch, in_mem_store, in_mem_cryptfile):
         lambda service, with_values=False: [],
     )
 
-    # The environment fallback must never touch the host's registry / env file
+    # env mode must never touch the host's registry / env file
     # from a unit test.  The no-keyring fixture overrides these to route at
     # its own in-memory dict.
     monkeypatch.setattr("credstore._envstore.has_secret", lambda k: False)

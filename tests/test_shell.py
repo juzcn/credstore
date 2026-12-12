@@ -215,3 +215,87 @@ class TestProfilePersistence:
         result = _make_profile_line("MY_KEY", "bash")
         assert "# credstore: MY_KEY" in result
         assert "eval" in result
+
+
+class TestEnvSafeNaming:
+    """inject/uninject persist the same env-safe name they print."""
+
+    def test_windows_persists_escaped_name(self, monkeypatch):
+        written = {}
+        monkeypatch.setattr("os.name", "nt")
+        monkeypatch.setattr(
+            "credstore._shell._setx", lambda key, value: written.__setitem__(key, value)
+        )
+        from credstore._shell import persist_key
+
+        persist_key("gh/cli-token", "tok")
+        assert written == {"CREDSTORE_KEY_gh_2Fcli_2Dtoken": "tok"}
+
+    def test_windows_keeps_env_safe_name(self, monkeypatch):
+        written = {}
+        monkeypatch.setattr("os.name", "nt")
+        monkeypatch.setattr(
+            "credstore._shell._setx", lambda key, value: written.__setitem__(key, value)
+        )
+        from credstore._shell import persist_key
+
+        persist_key("MY_KEY", "tok")
+        assert written == {"MY_KEY": "tok"}
+
+    def test_windows_unpersist_uses_escaped_name(self, monkeypatch):
+        deleted = []
+        monkeypatch.setattr("os.name", "nt")
+        monkeypatch.setattr(
+            "credstore._shell._setx_delete", lambda key: deleted.append(key)
+        )
+        from credstore._shell import unpersist_key
+
+        unpersist_key("gh/cli-token")
+        assert deleted == ["CREDSTORE_KEY_gh_2Fcli_2Dtoken"]
+
+    def test_unix_profile_line_keeps_credential_key(self, monkeypatch):
+        """The profile line runs ``credstore inject <key>``, not <env name>."""
+        calls = []
+        monkeypatch.setattr("os.name", "posix")
+        monkeypatch.setattr(
+            "credstore._shell.add_to_profile",
+            lambda key, shell: calls.append((key, shell)),
+        )
+        from credstore._shell import persist_key
+
+        persist_key("gh/cli-token", "tok", "bash")
+        assert calls == [("gh/cli-token", "bash")]
+
+    def test_is_injected_reads_escaped_name_on_windows(self, monkeypatch):
+        import sys
+        import types
+
+        from credstore._shell import is_injected
+
+        queried: list[str] = []
+
+        class _Key:
+            pass
+
+        class _FakeWinreg(types.ModuleType):
+            HKEY_CURRENT_USER = 1
+            KEY_READ = 2
+
+            def OpenKey(self, *args: object) -> object:
+                return _Key()
+
+            def CloseKey(self, handle: object) -> None:
+                pass
+
+            def QueryValueEx(self, handle: object, name: str) -> tuple[str, int]:
+                queried.append(name)
+                if name == "CREDSTORE_KEY_gh_2Fcli_2Dtoken":
+                    return ("tok", 1)
+                raise FileNotFoundError(name)
+
+        fake = _FakeWinreg("winreg")
+        monkeypatch.setattr("os.name", "nt")
+        monkeypatch.setitem(sys.modules, "winreg", fake)
+
+        assert is_injected("gh/cli-token") is True
+        assert queried == ["CREDSTORE_KEY_gh_2Fcli_2Dtoken"]

@@ -170,6 +170,20 @@ def get_profile_path(shell: str = "auto") -> Path | None:
         return Path(home) / ".bashrc"
 
 
+def _env_name(key: str) -> str:
+    """Return the environment variable name credstore uses for *key*.
+
+    Not every credential key is a legal environment variable name (``/`` and
+    ``-`` are not, on any platform's shells).  Both the env store and
+    ``inject`` therefore use the same reversible ``CREDSTORE_KEY_*`` encoding
+    for such keys; this helper is the single source of that name.
+    """
+    # Imported lazily: _envstore imports this module at import time.
+    from credstore._envstore import env_var_name
+
+    return env_var_name(key)
+
+
 def is_persisted(key: str, shell: str = "auto") -> bool:
     """Check whether *key* is already persisted in the shell profile."""
     profile = get_profile_path(shell)
@@ -182,8 +196,10 @@ def is_persisted(key: str, shell: str = "auto") -> bool:
 def is_injected(key: str) -> bool:
     """Check whether *key* is persisted to the system environment.
 
-    On Windows: reads ``HKCU\\Environment`` registry.
-    On Unix: delegates to ``is_persisted`` (checks shell profile).
+    On Windows: reads ``HKCU\\Environment`` registry, under the same
+    env-safe name ``inject`` writes.
+    On Unix: delegates to ``is_persisted`` (checks shell profile; the
+    profile line invokes ``credstore inject`` with the credential key).
     Returns True if the key's value is set in the persistent environment.
     """
     if os.name == "nt":
@@ -194,7 +210,7 @@ def is_injected(key: str) -> bool:
                 winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ
             )
             try:
-                winreg.QueryValueEx(key_handle, key)
+                winreg.QueryValueEx(key_handle, _env_name(key))
                 return True
             except FileNotFoundError:
                 return False
@@ -388,11 +404,14 @@ def _broadcast_environment_change() -> None:
 def persist_key(key: str, value: str, shell: str = "auto") -> None:
     """Persist a credential to system environment.
 
-    On Windows: writes to registry (HKCU\\Environment).
-    On Unix: appends to shell profile file.
+    On Windows: writes to registry (``HKCU\\Environment``) under the
+    env-safe name from :func:`_env_name` — the same name ``inject`` prints
+    and the env store uses.
+    On Unix: appends a profile line that invokes ``credstore inject`` with
+    the credential key; the export it prints carries the env-safe name.
     """
     if os.name == "nt":
-        _setx(key, value)
+        _setx(_env_name(key), value)
     else:
         add_to_profile(key, shell)
 
@@ -400,10 +419,10 @@ def persist_key(key: str, value: str, shell: str = "auto") -> None:
 def unpersist_key(key: str, shell: str = "auto") -> None:
     """Remove a credential from system environment.
 
-    On Windows: deletes from registry (HKCU\\Environment).
-    On Unix: removes from shell profile file.
+    On Windows: deletes the env-safe name from registry (``HKCU\\Environment``).
+    On Unix: removes the profile line for the credential key.
     """
     if os.name == "nt":
-        _setx_delete(key)
+        _setx_delete(_env_name(key))
     else:
         remove_from_profile(key, shell)

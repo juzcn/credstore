@@ -84,7 +84,7 @@ Write-Host ""
 $credstoreDir = "$env:USERPROFILE\.credstore"
 if (Test-Path $credstoreDir) {
     Write-Warn "Data files NOT removed (delete manually if desired):"
-    Write-Dim "  ~\.credstore\       — encrypted credential backup"
+    Write-Dim "  ~\.credstore\       — encrypted credential file"
 } else {
     Write-Ok "No remaining data files."
 }

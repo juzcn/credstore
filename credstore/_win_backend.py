@@ -33,7 +33,7 @@ def _load_win32():
     """Import pywin32-ctypes (or pywin32) — the Windows bindings.
 
     Imported lazily so this module can be imported (and the rest of credstore
-    used in environment-fallback mode) on a host without the bindings.
+    used in env mode) on a host without the bindings.
     """
     try:
         from win32ctypes.pywin32 import pywintypes, win32cred
@@ -96,7 +96,7 @@ def _delete_credential(target: str) -> bool:
 
 
 class WinBackend(KeyringBackend):
-    """Windows system keyring backed by Credential Manager.
+    """Windows keyring backed by Credential Manager.
 
     Selected deterministically by ``credstore._backend``; it is not registered
     as a keyring entry point, so installing credstore does not silently change

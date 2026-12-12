@@ -1,21 +1,22 @@
-"""credstore — secure credential storage via OS keyring.
+"""credstore — secure credential storage across three mechanisms.
 
-Cross-platform API for retrieving secrets stored in the OS keyring
-with keyrings.cryptfile encrypted backup.  The CLI (``credstore set``)
-reads secrets from masked stdin and dual-writes both stores; the Python
-API's ``set_credential()`` writes the primary store only.
+credstore manages credentials through three mechanisms: the encrypted
+``file`` (``keyrings.cryptfile``), the OS ``keyring``, and ``env``
+(environment variables).  The CLI (``credstore set``) reads secrets from
+masked stdin and dual-writes ``file`` + ``keyring`` where a keyring is
+usable, or ``file`` + ``env`` where it is not; the Python API's
+``set_credential()`` writes the live mechanism only (keyring or env),
+never the file.
 
-Where no OS keyring backend is available, the environment takes its place:
-``set`` dual-writes the environment and the cryptfile, and
-``get_credential()`` reads the environment — so password-free startup
-resolution keeps working without a keyring or a master password.
+Password-free reads (``get_credential()``) consult the live mechanism, so
+startup resolution works without a master password.
 
 Modules::
 
     _store.py        CredentialStore + module-level API
     _shell.py        Shell formatting helpers
-    _backend.py      Dual-write backends (primary store + cryptfile)
-    _envstore.py     Environment fallback (no OS keyring)
+    _backend.py      Dual-write backends (file + keyring/env)
+    _envstore.py     env mechanism (no OS keyring)
     _enumerate.py    Platform-specific credential enumeration
     _config.py       Config file loading
     _resolver.py     keyring: URI resolution

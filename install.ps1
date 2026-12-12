@@ -78,7 +78,7 @@ $repo = "https://github.com/juzcn/credstore"
 Write-Host "credstore Installer" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Install method : uv tool install --force (isolated environment; re-run = update)"
-Write-Host "User data      : ~\.credstore\ (encrypted credential backup)"
+Write-Host "User data      : ~\.credstore\ (encrypted credential file)"
 Write-Host "Python         : 3.13+ (managed by uv)"
 Write-Host ""
 
@@ -145,7 +145,7 @@ Write-Host ""
 Write-Host "credstore installed successfully!" -ForegroundColor Green
 Write-Host ""
 Write-Host "Get started:" -ForegroundColor Cyan
-Write-Host "  credstore set-password    # set up encrypted backup (first time)"
+Write-Host "  credstore set-password    # create the encrypted file (first time)"
 Write-Host "  credstore set API_KEY     # store a secret (masked input)"
 Write-Host ""
 Write-Host "More info: $repo" -ForegroundColor Cyan

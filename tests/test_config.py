@@ -37,7 +37,7 @@ class TestGetCryptfilePath:
 
         Regression guard: resolution used to fall back to ``./credentials.crypt``
         whenever the CWD's ``pyproject.toml`` named the project ``credstore``,
-        which forked the backup and wrote credentials into the source tree.
+        which forked the file and wrote credentials into the source tree.
         """
         (tmp_path / "pyproject.toml").write_text(
             '[project]\nname = "credstore"\n', encoding="utf-8"
@@ -48,7 +48,7 @@ class TestGetCryptfilePath:
 
 
 class TestGetEnvFilePath:
-    """Tests for the environment-fallback file path."""
+    """Tests for the env store file path."""
 
     def test_env_var_highest_priority(self):
         with patch.dict(os.environ, {"CREDSTORE_ENV_FILE": "/env/path/env"}):

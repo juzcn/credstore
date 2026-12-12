@@ -1,12 +1,11 @@
-"""Environment-variable fallback store.
+"""env mechanism store.
 
-credstore's primary store is the OS keyring and its backup is the encrypted
-cryptfile.  When no usable keyring backend exists (a locked-down Linux
-container, a headless host whose Credential Manager is unreachable, keyctl
-blocked by seccomp), the environment takes the keyring's place: ``set`` writes
-the secret to both the environment and the cryptfile, and every read that
-would consult the keyring consults the environment instead — no master
-password needed.
+credstore's live mechanism is the keyring; the encrypted file is the durable
+half of every write.  When no usable keyring backend exists (a locked-down
+Linux container, a headless host whose Credential Manager is unreachable,
+keyctl blocked by seccomp), env takes the keyring's place: ``set`` dual-writes
+``file`` + ``env``, and every read that would consult the keyring consults env
+instead — no master password needed.
 
 Naming
 ------
@@ -25,14 +24,14 @@ Windows: ``HKCU\\Environment`` — the same registry store ``inject`` uses — s
 new processes inherit the value.  POSIX: ``~/.credstore/env`` (mode 0600), a
 shell-sourceable file, plus one marked ``source`` line in ``~/.bashrc`` so new
 shells export the values.  credstore itself also reads that file, which is
-what makes the fallback work in non-interactive processes where no profile is
+what makes env mode work in non-interactive processes where no profile is
 ever sourced.
 
 Reads prefer ``os.environ``: a value provided by the caller's environment
 (container runtime, CI, a parent shell) wins over the persisted copy.
 
 Security: environment variables are plaintext.  That is the deliberate
-trade-off of the fallback; the cryptfile remains the encrypted copy, and
+trade-off of env mode; the encrypted file remains the encrypted copy, and
 ``credstore status`` reports the mode.
 """
 
@@ -68,7 +67,9 @@ ENV_NAME_PREFIX = "CREDSTORE_KEY_"
 
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-#: Marker for the one line ``store_secret`` adds to the shell profile.
+#: Marker for the one line ``store_secret`` adds to the shell profile.  The
+#: text is kept verbatim so profiles written by older releases are still
+#: recognised and not duplicated.
 _SOURCE_MARKER = "# credstore: environment fallback"
 
 
@@ -167,7 +168,7 @@ def get_secret(key: str) -> str | None:
 
 
 def has_secret(key: str) -> bool:
-    """Whether *key* is present in the environment fallback."""
+    """Whether *key* is present in env."""
     return get_secret(key) is not None
 
 
@@ -175,7 +176,7 @@ def store_secret(key: str, value: str) -> None:
     """Store *key* in the live environment and persist it for new processes.
 
     Persistence comes first: a failed write must not leave the value live in
-    this process while the store has nothing.
+    this process while the persisted copy has nothing.
     """
     name = env_var_name(key)
     _persist(name, value)
@@ -213,11 +214,10 @@ def list_keys() -> list[str]:
 
 
 def names() -> list[str]:
-    """Every variable name the store can see, live and persisted.
+    """Every variable name env can see, live and persisted.
 
     Used by the listing to recover the *original spelling* of a bare-name
-    credential (the environment keeps it; the cryptfile folds it to upper
-    case).  Only names are returned — the listing must not batch-load secret
+    credential (the environment keeps it; the file folds it to upper case).  Only names are returned — the listing must not batch-load secret
     values.  Callers must not treat every name as a credential: ordinary
     environment variables are in here too.
     """

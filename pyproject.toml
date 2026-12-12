@@ -1,7 +1,7 @@
 [project]
 name = "credstore"
 version = "0.11.4"
-description = "Cross-platform credential storage — OS keyring with AES-encrypted file backup"
+description = "Cross-platform credential storage — file + keyring, or file + env where no keyring is available"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [

@@ -360,8 +360,8 @@ class TestInitCryptfile:
 
         Swallowing it left ``_cryptfile`` None, which a caller cannot tell
         apart from "cryptfile not installed" — so `credstore` (list) printed a
-        wrong-password backup as EMPTY and pointed the user at
-        `reset-backup`, i.e. at overwriting the backup it could not read.
+        wrong-password file as EMPTY and pointed the user at
+        `update-file`, i.e. at overwriting the file it could not read.
         """
         backend._cryptfile = "old"
         mock_cf_cls = MagicMock()
@@ -438,8 +438,8 @@ class TestGetBackendInfo:
             assert info["available"] is True
             assert info["cryptfile_ready"] is False
 
-    def test_env_fallback_info(self, monkeypatch):
-        """No keyring → the info reports the environment fallback."""
+    def test_env_mode_info(self, monkeypatch):
+        """No keyring → the info reports env mode."""
         monkeypatch.setattr(backend, "_system_keyring", None)
         with (
             patch("credstore._backend._init_system", return_value=None),
@@ -498,18 +498,18 @@ class TestGetActiveBackendName:
             name = backend.get_active_backend_name()
             assert "dual-write" in name
 
-    def test_system_only(self):
+    def test_keyring_only(self):
         backend._system_keyring = "kr"
         with patch.object(backend, "has_master_key", return_value=False):
             name = backend.get_active_backend_name()
-            assert "system keyring only" in name
+            assert "keyring only" in name
 
-    def test_env_fallback(self):
-        """No keyring + backup → the environment is the primary store."""
+    def test_env_mode(self):
+        """No keyring + file → env is the live mechanism."""
         backend._cryptfile = "cf"
         with patch.object(backend, "has_master_key", return_value=True):
             name = backend.get_active_backend_name()
-            assert "environment fallback" in name
+            assert "env + file" in name
             assert "dual-write" in name
 
     def test_none(self):
@@ -532,7 +532,7 @@ class TestReadCryptfileEntry:
         data = {"key": "secret123"}
         cf = MockCryptfileBackend(data, keyring_key="test-pw")
         monkeypatch.setattr(backend, "_cryptfile", cf)
-        # Unlocking is gated on the backup existing, and has_master_key() asks
+        # Unlocking is gated on the file existing, and has_master_key() asks
         # the filesystem about the mock's file_path — which must not be left to
         # chance (see MockCryptfileBackend.file_path).
         monkeypatch.setattr(backend, "has_master_key", lambda: True)
@@ -541,12 +541,12 @@ class TestReadCryptfileEntry:
         result = backend.read_cryptfile_entry("key", "test-pw", "svc")
         assert result == "secret123"
 
-    def test_refuses_to_unlock_when_no_backup_exists(self, monkeypatch):
-        """No master key → refuse, rather than *create* the backup.
+    def test_refuses_to_unlock_when_no_file_exists(self, monkeypatch):
+        """No master key → refuse, rather than *create* the file.
 
         keyrings.cryptfile's keyring_key setter initialises a new file (keyed
         to whatever password it was handed) when none is there, so a read path
-        that skipped this check planted a backup for a store that had none.
+        that skipped this check planted a file for a store that had none.
         """
         from ._mocks import MockCryptfileBackend
 

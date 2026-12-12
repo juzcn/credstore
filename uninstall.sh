@@ -58,7 +58,7 @@ if [ -d "$DATA_DIR" ]; then
     # anything was reported.  SIZE is only a nicety, so let it come up empty.
     SIZE=$(du -sh "$DATA_DIR" 2>/dev/null | cut -f1 || true)
     echo -e "${YELLOW}Data files NOT removed (delete manually if desired):${NC}"
-    echo -e "${GRAY}  ~/.credstore/           (${SIZE:-?}) — encrypted credential backup${NC}"
+    echo -e "${GRAY}  ~/.credstore/           (${SIZE:-?}) — encrypted credential file${NC}"
 else
     echo -e "${GREEN}  ✓${NC} No remaining data files."
 fi

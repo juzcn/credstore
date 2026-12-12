@@ -1,16 +1,18 @@
 """Dual-write backend for credstore.
 
 Architecture:
-  - Primary read/write: system keyring (deterministic per-platform:
-    WinBackend / WslBackend / macOS Keychain / KeyutilsBackend)
-  - keyrings.cryptfile: encrypted backup sync (survives OS password changes)
+  - Live mechanism: the keyring (deterministic per-platform:
+    WinBackend / WslBackend / macOS Keychain / KeyutilsBackend), or env
+    where no keyring is usable
+  - `file`: the keyrings.cryptfile AES-encrypted file (survives OS
+    password changes)
 
-When a supported platform has no usable keyring backend, the environment
-takes the keyring's place (see ``_envstore``): ``set`` dual-writes the
-environment and the cryptfile, and reads need no master password.
+When a supported platform has no usable keyring backend, env takes the
+keyring's place (see ``_envstore``): ``set`` dual-writes ``file`` + ``env``,
+and reads need no master password.
 
-On set(): write to BOTH the primary store + cryptfile.
-On get(): read the primary store (keyring or environment) only.
+On set(): write to BOTH file and the live mechanism.
+On get(): read the live mechanism only.
 On delete(): delete from BOTH.
 """
 
@@ -31,7 +33,7 @@ _cryptfile = None
 
 
 def get_system_keyring():
-    """Get or init the system keyring backend."""
+    """Get or init the keyring backend."""
     global _system_keyring
     if _system_keyring is not None:
         return _system_keyring
@@ -57,7 +59,7 @@ def unlocked_cryptfile(password: str):
     when none exists (``_init_keyring`` → ``_init_file``).  Without this
     guard, a read-side command that asks for the master password —
     ``remove``, ``get -p``, ``inject`` with no keyring — planted a
-    backup file for a credential store that had none, locked to whatever the
+    file for a credential store that had none, locked to whatever the
     user happened to type; ``status`` then reported dual-write as active and a
     real ``set-password``/``set`` was refused with "Incorrect Password".
 
@@ -81,7 +83,7 @@ def unlocked_cryptfile(password: str):
 
 
 def has_master_key() -> bool:
-    """Check if master key has been set (cryptfile exists).
+    """Check if master key has been set (the encrypted file exists).
 
     Does NOT attempt to unlock — just verifies the user ran
     ``credstore set-password`` at least once.
@@ -94,12 +96,12 @@ def has_master_key() -> bool:
 def init_backend(password: str | None = None) -> None:
     """Initialize both backends.  Call once at module load.
 
-    *password* is only used when setting/changing the cryptfile master
+    *password* is only used when setting/changing the encrypted-file master
     password (from ``credstore set-password``).
     """
     global _system_keyring
 
-    # Init system keyring once. Platform detection is expensive (WSL
+    # Init the keyring once. Platform detection is expensive (WSL
     # PowerShell probe, macOS keychain creation) and must not re-run on
     # every call — check_backend()/get_backend_info() call here repeatedly.
     if _system_keyring is None:
@@ -111,20 +113,16 @@ def init_backend(password: str | None = None) -> None:
     # Report status
     if has_master_key():
         logger.info(
-            "backend=dual primary=%s cryptfile=%s",
-            (
-                type(_system_keyring).__name__
-                if _system_keyring
-                else "environment fallback"
-            ),
+            "backend=dual live=%s file=%s",
+            (type(_system_keyring).__name__ if _system_keyring else "env"),
             "ready",
         )
     elif _cryptfile is not None:
-        logger.warning("cryptfile needs master password — run 'credstore set-password'")
+        logger.warning("file needs master password — run 'credstore set-password'")
     elif _system_keyring is None:
-        logger.warning("environment fallback only — no encrypted backup")
+        logger.warning("env only — no encrypted file")
     else:
-        logger.warning("cryptfile unavailable — secrets in system keyring only")
+        logger.warning("file unavailable — secrets in the keyring only")
 
 
 def reinit_cryptfile(password: str, *, replace_existing: bool = False) -> None:
@@ -140,18 +138,18 @@ def reinit_cryptfile(password: str, *, replace_existing: bool = False) -> None:
 
     A new master password means a NEW file (the library's own conversion path
     re-encrypts from one keyring to another).  The existing file is moved to
-    ``<path>.bak`` rather than replaced: it is the only copy of the backup if
-    re-encryption fails part-way, and the caller has already read its contents
-    into memory.
+    ``<path>.bak`` rather than replaced: it is the only copy of the
+    credentials if re-encryption fails part-way, and the caller has already
+    read its contents into memory.
     """
     if replace_existing:
         from credstore._config import get_cryptfile_path
 
         path = Path(get_cryptfile_path())
         if path.exists():
-            backup = path.with_name(path.name + ".bak")
-            path.replace(backup)
-            logger.info("cryptfile_moved_aside backup=%s", backup)
+            moved_aside = path.with_name(path.name + ".bak")
+            path.replace(moved_aside)
+            logger.info("cryptfile_moved_aside aside=%s", moved_aside)
     try:
         _init_cryptfile(password)
     except ValueError as exc:
@@ -168,7 +166,7 @@ from credstore._platform import is_wsl
 
 
 def _init_system():
-    """Initialize the system keyring backend.
+    """Initialize the keyring backend.
 
     Deterministic platform → backend dispatch.  No keyring auto-discovery:
     the mapping below is the single source of truth.  On each platform the
@@ -188,7 +186,7 @@ def _init_system():
 
     If a *supported* platform's backend is unavailable (e.g. Linux where
     keyctl is blocked by seccomp/policy), returns ``None`` so the caller
-    continues in **environment-fallback** mode instead of failing every command.
+    continues in **env** mode instead of failing every command.
     The reason is logged; ``kind`` in ``get_backend_info()`` reports why.
     """
 
@@ -208,10 +206,10 @@ def _init_system():
             # transient CredMan errors); none of them mean the backend is
             # unusable, so the backend is used regardless.
             logger.warning(
-                "system keyring probe failed: %s — using WslBackend anyway",
+                "keyring probe failed: %s — using WslBackend anyway",
                 exc,
             )
-        logger.debug("system keyring: WslBackend (direct)")
+        logger.debug("keyring: WslBackend (direct)")
         _activate_system_keyring(kr)
         return kr
 
@@ -230,7 +228,7 @@ def _init_system():
         )
 
     if kr is None:
-        logger.warning("system keyring unavailable — using the environment fallback")
+        logger.warning("keyring unavailable — using env")
         return None
     _activate_system_keyring(kr)
     return kr
@@ -251,17 +249,17 @@ def _init_windows_backend():
     readable, while credstore writes one ``{service}:{username}`` target on
     both Windows and WSL (see ``credstore._target``).
 
-    Returns None if the Windows bindings are unavailable, which enables the
-    environment fallback.
+    Returns None if the Windows bindings are unavailable, which enables env
+    mode.
     """
     try:
         from credstore._win_backend import WinBackend
 
         kr = WinBackend()
-    except Exception as exc:  # noqa: BLE001 — any failure enables the environment fallback
-        logger.warning("Windows system keyring unavailable: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — any failure enables env mode
+        logger.warning("Windows keyring unavailable: %s", exc)
         return None
-    logger.debug("system keyring: WinBackend (deterministic)")
+    logger.debug("keyring: WinBackend (deterministic)")
     return kr
 
 
@@ -281,10 +279,10 @@ def _init_macos_backend():
             if keychain is None
             else MacKeyring().with_properties(keychain=keychain)
         )
-    except Exception as exc:  # noqa: BLE001 — any failure enables the environment fallback
-        logger.warning("macOS system keyring unavailable: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — any failure enables env mode
+        logger.warning("macOS keyring unavailable: %s", exc)
         return None
-    logger.debug("system keyring: macOS Keychain (keychain=%s)", keychain or "login")
+    logger.debug("keyring: macOS Keychain (keychain=%s)", keychain or "login")
     return kr
 
 
@@ -293,20 +291,20 @@ def _init_linux_backend():
 
     Returns None if the kernel keyring is unavailable (e.g. keyctl blocked
     by seccomp or container policy — common on HPC login nodes) so the
-    caller falls back to environment-fallback storage.
+    caller falls back to env storage.
     """
     try:
         from credstore._keyutils_backend import KeyutilsBackend
 
         err = _check_keyutils_viable()
         if err is not None:
-            logger.warning("Linux system keyring unavailable: %s", err)
+            logger.warning("Linux keyring unavailable: %s", err)
             return None
         kr = KeyutilsBackend()
-    except Exception as exc:  # noqa: BLE001 — any failure enables the environment fallback
-        logger.warning("Linux system keyring unavailable: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — any failure enables env mode
+        logger.warning("Linux keyring unavailable: %s", exc)
         return None
-    logger.debug("system keyring: KeyutilsBackend (deterministic)")
+    logger.debug("keyring: KeyutilsBackend (deterministic)")
     return kr
 
 
@@ -397,8 +395,8 @@ def _init_cryptfile(password: str | None = None):
         # user error to REPORT, not a backend to degrade from: swallowing it
         # left ``_cryptfile`` None, which the caller cannot tell apart from
         # "cryptfile not installed", so `credstore` (list) printed a
-        # wrong-password backup as EMPTY and pointed the user at
-        # `reset-backup` — i.e. at overwriting the backup they could not read.
+        # wrong-password file as EMPTY and pointed the user at
+        # `update-file` — i.e. at overwriting the file they could not read.
         logger.warning("cryptfile_unlock_failed: %s", exc)
         _cryptfile = None
         raise
@@ -441,13 +439,13 @@ def get_backend_info() -> dict:
 def get_active_backend_name() -> str:
     """Human-readable backend description."""
     if _system_keyring is not None and has_master_key():
-        return "system keyring + cryptfile (dual-write)"
+        return "keyring + file (dual-write)"
     elif _system_keyring is not None:
-        return "system keyring only (cryptfile not configured)"
+        return "keyring only (file not configured)"
     elif has_master_key():
-        return "environment fallback + cryptfile (dual-write)"
+        return "env + file (dual-write)"
     elif _cryptfile is not None:
-        return "environment fallback only (cryptfile not configured)"
+        return "env only (file not configured)"
     return "none"
 
 

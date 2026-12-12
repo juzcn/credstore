@@ -9,7 +9,7 @@ Memory safety: pass ``with_values=False`` (the default) to enumerate
 keys only — secret values are never decoded or stored, and on WSL the
 PowerShell bridge is told not to read the credential blobs at all, so
 they never leave Credential Manager.  Only set ``with_values=True``
-when you genuinely need all values (e.g. syncing to cryptfile backup).
+when you genuinely need all values (e.g. syncing to the encrypted file).
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ def _decode_blob(blob: bytes) -> str | None:
 
     Returns None when neither decoding works (the blob is not text) —
     such an entry is skipped rather than syncing opaque bytes into the
-    backup.  Mirrors ``_enumerate_windows``' decode chain.
+    file.  Mirrors ``_enumerate_windows``' decode chain.
     """
     try:
         return blob.decode("utf-16-le")
@@ -197,7 +197,7 @@ def _decode_blob(blob: bytes) -> str | None:
 
 
 def enumeration_supported() -> bool:
-    """Whether the system keyring can be enumerated on this platform.
+    """Whether the keyring can be enumerated on this platform.
 
     Windows and WSL read Credential Manager directly; the macOS Keychain and
     the Linux kernel keyring expose no list API at all, so there callers must
@@ -211,7 +211,7 @@ def enumeration_supported() -> bool:
 def enumerate_system_keyring(
     service: str, with_values: bool = False
 ) -> list[tuple[str, str]]:
-    """Enumerate credentials for *service* from the system keyring.
+    """Enumerate credentials for *service* from the keyring.
 
     Uses platform-specific APIs.  On Windows, reads from Credential
     Manager via ``win32cred.CredEnumerate``.  On WSL, uses
@@ -235,7 +235,7 @@ def enumerate_system_keyring(
     print(
         "Credential enumeration is not supported on this platform.\n"
         "Re-run 'credstore set <KEY>' for each credential to populate\n"
-        "the cryptfile backup.",
+        "the encrypted file.",
         file=sys.stderr,
     )
     return []
@@ -249,7 +249,7 @@ def _enumerate_windows(
     When *with_values* is False (default), returns (key, "") tuples
     and discards decoded secrets immediately — safe for enumeration.
     Only set *with_values=True* when you genuinely need all values
-    (e.g. reset-backup).
+    (e.g. a one-off migration).
     """
     try:
         from win32ctypes.pywin32 import win32cred

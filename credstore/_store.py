@@ -1,17 +1,14 @@
-"""Credential store — system keyring with cryptfile backup.
+"""Credential store — keyring or env, with the encrypted file.
 
-The primary store is the OS keyring.  Where no usable keyring backend exists,
-the environment takes its place (see ``_envstore``): secrets are dual-written
-to the environment and the encrypted cryptfile, and reads need no master
-password.
+The live mechanism is the OS keyring.  Where no usable keyring backend
+exists, env takes its place (see ``_envstore``): the CLI dual-writes
+``file`` + ``env``, and reads need no master password.
 
-- get():      primary store only (keyring, or environment fallback) — fast,
-              no master key
-- list_keys(): primary store keys only — NEVER returns secret values
-- set():      primary store only — requires the master key to already be set
-- delete():   primary store only (cryptfile cleanup handled by CLI layer)
-- reset():    cryptfile → system keyring (explicit recovery, needs master key)
-- reset_environment(): cryptfile → environment fallback (no keyring needed)
+- get():      live mechanism only (keyring, or env) — fast, no master key
+- list_keys(): live-mechanism keys only — NEVER returns secret values
+- set():      live mechanism only — requires the master key to already be set
+- delete():   live mechanism only (file cleanup handled by CLI layer)
+- sync():     file → live mechanism, all keys or one (needs master key)
 
 Memory safety: secrets are Python ``str`` objects (immutable).  Callers MUST
 ``del`` references after use to release them for garbage collection.  Never
@@ -38,13 +35,13 @@ class CredentialStore:
     def __init__(self, service: str = DEFAULT_SERVICE):
         self._service = service
 
-    # ── get: primary store only ────────────────────────────────
+    # ── get: live mechanism only ───────────────────────────────
 
     def get(self, key: str) -> str | None:
-        """Retrieve from the primary store — fast, no master key.
+        """Retrieve from the live mechanism — fast, no master key.
 
-        The primary store is the system keyring, or the environment fallback
-        when no keyring backend is available.
+        The live mechanism is the keyring, or env when no keyring backend is
+        available.
 
         Prefer ``exists()`` when you only need to know whether a
         credential is stored — it returns a bool instead of the secret.
@@ -63,15 +60,14 @@ class CredentialStore:
         return self.get(key) is not None
 
     def list_keys(self) -> list[str]:
-        """List credential keys from the primary store — NEVER returns values.
+        """List credential keys from the live mechanism — NEVER returns values.
 
         Returns key names only.  Keyring mode delegates to platform-specific
         enumeration (win32cred on Windows, PowerShell CredEnumerate on WSL).
-        In environment-fallback mode the keys come from the persisted
-        environment (``CREDSTORE_KEY_*`` entries) plus the backup's own key
-        names, which are readable without decrypting the file.  Use
-        ``exists()`` to check individual credentials without returning the
-        secret.
+        In env mode the keys come from the persisted environment
+        (``CREDSTORE_KEY_*`` entries) plus the file's own key names, which are
+        readable without decrypting the file.  Use ``exists()`` to check
+        individual credentials without returning the secret.
         """
         if _be.get_system_keyring() is None:
             return self._env_fallback_keys()
@@ -86,13 +82,13 @@ class CredentialStore:
         ]
 
     def _env_fallback_keys(self) -> list[str]:
-        """Keys retrievable in environment-fallback mode.
+        """Keys retrievable in env mode.
 
         The environment can only enumerate its escaped (``CREDSTORE_KEY_*``)
         entries — a bare-name credential is indistinguishable from an ordinary
-        environment variable.  The cryptfile's option names need no decryption
-        to list, so they fill the gap for keys the backup knows about; where
-        the environment holds one of those keys, its original spelling is
+        environment variable.  The file's option names need no decryption to
+        list, so they fill the gap for keys the file knows about; where the
+        environment holds one of those keys, its original spelling is
         preferred (the file folds names to upper case, and ``get`` needs the
         original).
         """
@@ -100,7 +96,7 @@ class CredentialStore:
         seen = {key.upper() for key in keys}
 
         # Original spellings, case-insensitively indexed — bare names are only
-        # claimed when a key the backup knows about matches them.
+        # claimed when a key the file knows about matches them.
         spellings: dict[str, str] = {}
         for name in _envstore.names():
             key = _envstore.key_from_env_var(name) or name
@@ -112,9 +108,9 @@ class CredentialStore:
         try:
             cryptfile_keys = _read_cryptfile_keys(cf, self._service)
         except Exception:
-            # A malformed or half-written backup must not break the listing;
+            # A malformed or half-written file must not break the listing;
             # the env-store keys above are still answers.
-            logger.debug("could not read backup keys", exc_info=True)
+            logger.debug("could not read file keys", exc_info=True)
             return keys
 
         for key in cryptfile_keys:
@@ -127,18 +123,18 @@ class CredentialStore:
     # ── set ───────────────────────────────────────────────────
 
     def set(self, key: str, secret: str) -> None:
-        """Store to the primary store.
+        """Store to the live mechanism.
 
-        Writes the system keyring, or — when no keyring backend is
-        available — the environment fallback (persisted for new processes).
-        The encrypted cryptfile backup is written separately by the CLI
-        layer (``credstore set``), which dual-writes both stores.
+        Writes the keyring, or — when no keyring backend is available — env
+        (persisted for new processes).  The encrypted file is written
+        separately by the CLI layer (``credstore set``), which dual-writes
+        both mechanisms.
 
         Requires the master key to already be set (``credstore set-password``
-        run once, so the cryptfile exists) and raises ``RuntimeError``
-        otherwise. This is deliberate: a secret is never written to the
-        primary store alone without an encrypted backup to recover from OS
-        password changes.
+        run once, so the file exists) and raises ``RuntimeError`` otherwise.
+        This is deliberate: a secret is never written to the live mechanism
+        alone, without the encrypted file to recover from OS password
+        changes.
         """
         if not _be.has_master_key():
             raise RuntimeError(
@@ -156,9 +152,9 @@ class CredentialStore:
     # ── delete ─────────────────────────────────────────────────
 
     def delete(self, key: str) -> bool:
-        """Delete from the primary store.
+        """Delete from the live mechanism.
 
-        Cryptfile cleanup is handled by the CLI layer (needs master key)."""
+        File cleanup is handled by the CLI layer (needs master key)."""
         existed = False
 
         sk = _be.get_system_keyring()
@@ -167,7 +163,7 @@ class CredentialStore:
                 sk.delete_password(self._service, key)
                 existed = True
             except Exception:  # noqa: BLE001, S110 — best-effort delete
-                # A missing or unreachable entry in the system keyring must
+                # A missing or unreachable entry in the keyring must
                 # not fail the delete: ``existed`` stays False and the
                 # caller carries on to the cryptfile cleanup.
                 pass
@@ -178,53 +174,55 @@ class CredentialStore:
             logger.info("credential_deleted key=%s", key)
         return existed
 
-    # ── reset: cryptfile → primary store ──────────────────────
+    # ── sync: file → live mechanism ───────────────────────────
 
-    def reset(self, master_password: str) -> int:
-        """Restore all credentials from cryptfile to the system keyring.
+    def sync(self, master_password: str, key: str | None = None) -> int:
+        """Restore credentials from the file to the live mechanism.
 
-        Reads every credential from the encrypted cryptfile using
-        *master_password*, then writes each one to the system keyring under
-        the spelling the entry is sealed with, which is also the spelling to
-        restore it under.  Returns the count of restored credentials; an entry
-        that cannot be read is skipped with a warning rather than silently
-        dropped.
-
-        Raises ``RuntimeError`` when no system keyring is available — the
-        environment store is a different, plaintext target with its own entry
-        point, ``reset_environment``.
+        The target is automatic: the keyring when one is available, env
+        otherwise.  With *key*, restore only that credential and return 1;
+        raise ``KeyError`` when the file has no such entry, and ``ValueError``
+        when the entry exists but cannot be read under any candidate spelling.
+        With ``key=None``, restore every credential the file holds and return
+        the count; entries that cannot be read are reported and skipped
+        rather than silently dropped.
         """
         sk = _be.get_system_keyring()
-        if sk is None:
-            raise RuntimeError(
-                "No system keyring available.\n"
-                "Run 'credstore reset-env' to restore into the environment fallback."
-            )
-        return self._restore_from_cryptfile(master_password, sk)
+        if key is None:
+            return self._restore_from_cryptfile(master_password, sk)
 
-    def reset_environment(self, master_password: str) -> int:
-        """Restore all credentials from cryptfile into the environment fallback.
+        spellings = keyring_key_spellings(self._service)
+        with _be.unlocked_cryptfile(master_password) as cf:
+            entry = resolve_cryptfile_entry(cf, key, self._service, spellings)
+        if entry is None:
+            raise KeyError(key)
 
-        The environment counterpart of ``reset``: no keyring is involved, and
-        each credential is written to the environment store (persisted for new
-        processes) under the spelling the entry is sealed with.  Used by
-        ``credstore reset-env`` when no keyring backend is available.
-        """
-        return self._restore_from_cryptfile(master_password, None)
+        name, value = entry
+        try:
+            if sk is None:
+                _envstore.store_secret(name, value)
+            else:
+                sk.set_password(self._service, name, value)
+        finally:
+            del value
+        logger.info(
+            "sync_restored key=%s target=%s", name, "env" if sk is None else "keyring"
+        )
+        return 1
 
     def _restore_from_cryptfile(self, master_password: str, sk) -> int:
-        """Shared restore loop; *sk* is a keyring backend or None for env."""
+        """Restore every credential; *sk* is a keyring backend or None for env."""
         fallback = sk is None
 
-        # Where the primary store can be read back, a skipped entry can be
-        # repaired by re-syncing it; where it cannot (macOS, Linux, the
-        # environment fallback), the only way out is to re-set the credential
-        # under the spelling it was stored with.
+        # Where the live mechanism can be read back, a skipped entry can be
+        # repaired by re-syncing it; where it cannot (macOS, Linux, env), the
+        # only way out is to re-set the credential under the spelling it was
+        # stored with.
         from credstore._enumerate import enumeration_supported
 
         readable_primary = not fallback and enumeration_supported()
         unreadable_hint = (
-            "run 'credstore reset-backup' to rewrite it from the keyring"
+            "run 'credstore update-file KEY --keyring' to rewrite it from the keyring"
             if readable_primary
             else "the file cannot show its original spelling — re-set it with "
             "'credstore set <KEY>'"
@@ -244,30 +242,30 @@ class CredentialStore:
                         else:
                             sk.set_password(self._service, name, value)
                         count += 1
-                        logger.info("reset_restored key=%s", name)
+                        logger.info("sync_restored key=%s", name)
                         del value  # release secret after write
                 except Exception as exc:  # noqa: BLE001 — one bad key must not abort the restore
                     # Keyrings and the cryptfile layer raise from several
                     # families (KeyringError, OSError, RuntimeError on a
                     # decrypt failure), so this deliberately catches broadly.
                     logger.warning(
-                        "reset_skip key=%s err=%s — not restored: %s",
+                        "sync_skip key=%s err=%s — not restored: %s",
                         key,
                         exc,
                         unreadable_hint,
                     )
 
-            logger.info("reset_complete count=%d", count)
+            logger.info("sync_complete count=%d", count)
             return count
 
-    # ── backup: environment fallback → cryptfile ──────────────
+    # ── file sync: env → encrypted file ───────────────────────
 
-    def environment_backup_keys(self) -> list[str]:
-        """Keys the environment fallback can contribute to the backup.
+    def environment_file_keys(self) -> list[str]:
+        """Keys env can contribute to the encrypted file.
 
         Covers every credential the environment can name: its escaped
         (``CREDSTORE_KEY_*``) entries, plus the original spelling of every key
-        the backup already knows about (the file's option names are readable
+        the file already knows about (the file's option names are readable
         without decrypting it).  A bare-name variable that neither source
         names cannot be distinguished from an ordinary environment variable
         and is not guessed at.
@@ -296,32 +294,29 @@ class CredentialStore:
             spellings.setdefault(key.upper(), key)
 
         try:
-            backup_keys = _read_cryptfile_keys(cf, self._service)
+            file_keys = _read_cryptfile_keys(cf, self._service)
         except Exception:
-            # A malformed backup must not hide the environment-only keys
+            # A malformed file must not hide the environment-only keys
             # above; it just cannot contribute its own names.
-            logger.debug("could not read backup keys", exc_info=True)
-            backup_keys = []
-        for key in backup_keys:
+            logger.debug("could not read file keys", exc_info=True)
+            file_keys = []
+        for key in file_keys:
             add(spellings.get(key.upper(), key))
         return keys
 
-    def sync_backup_from_environment(
-        self, master_password: str
-    ) -> tuple[int, list[str]]:
-        """Rewrite cryptfile entries from the environment fallback.
+    def sync_file_from_environment(self, master_password: str) -> tuple[int, list[str]]:
+        """Rewrite file entries from env.
 
-        The ``reset-backup`` direction when no keyring is available: the
-        environment is the primary store, so its values are authoritative.
-        One value is read, written, and released at a time.  Returns
-        ``(synced_count, skipped_keys)``; a named key the environment does not
-        hold (or the backup refuses) is reported rather than silently
-        dropped.
+        The ``update-file`` direction when env is the source: env's values
+        are authoritative.  One value is read,
+        written, and released at a time.  Returns ``(synced_count,
+        skipped_keys)``; a named key env does not hold (or the file refuses)
+        is reported rather than silently dropped.
         """
         skipped: list[str] = []
         synced = 0
         with _be.unlocked_cryptfile(master_password) as cf:
-            for key in self.environment_backup_keys():
+            for key in self.environment_file_keys():
                 value = _envstore.get_secret(key)
                 if value is None:
                     skipped.append(key)
@@ -329,14 +324,14 @@ class CredentialStore:
                 try:
                     cf.set_password(self._service, key, value)
                     synced += 1
-                    logger.info("backup_synced key=%s", key)
+                    logger.info("file_synced key=%s", key)
                 except Exception as exc:  # noqa: BLE001 — one bad key must not abort the sync
-                    logger.warning("backup_skip key=%s err=%s", key, exc)
+                    logger.warning("file_skip key=%s err=%s", key, exc)
                     skipped.append(key)
                 finally:
                     del value
 
-        logger.info("backup_sync_complete count=%d skipped=%d", synced, len(skipped))
+        logger.info("file_sync_complete count=%d skipped=%d", synced, len(skipped))
         return synced, skipped
 
     # ── mask ──────────────────────────────────────────────────
@@ -389,7 +384,7 @@ def _read_cryptfile_keys(cf, service: str = DEFAULT_SERVICE) -> list[str]:
 
 
 def keyring_key_spellings(service: str = DEFAULT_SERVICE) -> dict[str, str]:
-    """Map canonical key names to the spelling the system keyring holds.
+    """Map canonical key names to the spelling the keyring holds.
 
     This is the only way to recover a *mixed-case* key (``myApp/ApiKey``): the
     cryptfile stores a lower-cased option name, so the original spelling is
@@ -433,10 +428,10 @@ def resolve_cryptfile_entry(
     only fail by MAC check (wrong spelling), never by returning a wrong secret.
     """
     candidates: list[str] = []
-    exact = (spellings or {}).get(key)
+    exact = (spellings or {}).get(key.upper())
     if exact:
         candidates.append(exact)
-    for candidate in (key, key.lower()):
+    for candidate in (key, key.upper(), key.lower()):
         if candidate not in candidates:
             candidates.append(candidate)
 
@@ -474,10 +469,10 @@ def _get_store() -> CredentialStore:
 
 
 def get_credential(key: str) -> str | None:
-    """Retrieve a credential from the primary store.
+    """Retrieve a credential from the live mechanism.
 
-    The primary store is the system keyring, or the environment fallback
-    when no keyring backend is available.
+    The live mechanism is the keyring, or env when no keyring backend is
+    available.
 
     Callers MUST ``del`` the returned value after use to release the
     secret from memory as soon as possible.  Python strings are
@@ -509,12 +504,12 @@ def list_credential_keys() -> list[str]:
 
 
 def set_credential(key: str, secret: str) -> None:
-    """Store a credential to the primary store.
+    """Store a credential to the live mechanism.
 
-    Writes the system keyring, or the environment fallback when no keyring
-    is available; the cryptfile backup is handled by the CLI.  Requires the
-    master key to already be set (``credstore set-password``) and raises
-    ``RuntimeError`` otherwise. See ``CredentialStore.set``.
+    Writes the keyring, or env when no keyring is available; the encrypted
+    file is handled by the CLI.  Requires the master key to already be set
+    (``credstore set-password``) and raises ``RuntimeError`` otherwise. See
+    ``CredentialStore.set``.
     """
     _get_store().set(key, secret)
 
@@ -523,20 +518,16 @@ def delete_credential(key: str) -> bool:
     return _get_store().delete(key)
 
 
-def reset_credentials(master_password: str) -> int:
-    return _get_store().reset(master_password)
+def sync_credentials(master_password: str, key: str | None = None) -> int:
+    return _get_store().sync(master_password, key)
 
 
-def reset_environment_credentials(master_password: str) -> int:
-    return _get_store().reset_environment(master_password)
+def environment_file_keys() -> list[str]:
+    return _get_store().environment_file_keys()
 
 
-def environment_backup_keys() -> list[str]:
-    return _get_store().environment_backup_keys()
-
-
-def sync_backup_from_environment(master_password: str) -> tuple[int, list[str]]:
-    return _get_store().sync_backup_from_environment(master_password)
+def sync_file_from_environment(master_password: str) -> tuple[int, list[str]]:
+    return _get_store().sync_file_from_environment(master_password)
 
 
 def get_backend_name() -> str:

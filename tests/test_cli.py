@@ -36,9 +36,9 @@ class TestTtyGuards:
         ["get", "test/key"],
         ["get", "--password", "test/key"],
         [],
-        ["reset-keyring"],
-        ["reset-env"],
-        ["reset-backup"],
+        ["sync"],
+        ["sync", "test/key"],
+        ["update-file", "test/key", "--keyring"],
     ]
 
     @pytest.mark.parametrize("argv", INTERACTIVE_COMMANDS)
@@ -57,9 +57,9 @@ class TestTtyGuards:
     def test_remove_allows_non_tty(
         self, capsys, mock_backend, in_mem_store, monkeypatch
     ):
-        """A script can remove the keyring copy; only the backup cleanup waits.
+        """A script can remove the keyring copy; only the file cleanup waits.
 
-        The cryptfile half needs the master password, so it is skipped with a
+        The file half needs the master password, so it is skipped with a
         notice instead of blocking the whole command — the keyring copy is
         removed regardless (what the README promises).
         """
@@ -69,8 +69,8 @@ class TestTtyGuards:
         assert main(["remove", "test/key"]) == 0
         assert "test/key" not in in_mem_store
         out, err = capsys.readouterr()
-        assert "Deleted from system keyring" in out
-        assert "cryptfile cleanup needs an interactive terminal" in err
+        assert "Deleted from keyring" in out
+        assert "file cleanup needs an interactive terminal" in err
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -85,9 +85,14 @@ class TestMainGates:
         """set exits early when master key not set."""
         assert main(["set", "test/key"]) == 1
 
-    def test_reset_backup_requires_master_key(self, mock_backend_locked):
-        """reset-backup exits early when master key not set."""
-        assert main(["reset-backup"]) == 1
+    def test_sync_requires_master_key(self, mock_backend_locked):
+        """sync exits early when master key not set."""
+        assert main(["sync"]) == 1
+        assert main(["sync", "test/key"]) == 1
+
+    def test_update_file_requires_master_key(self, mock_backend_locked):
+        """update-file exits early when master key not set."""
+        assert main(["update-file", "test/key", "--keyring"]) == 1
 
     def test_unknown_command(self):
         """Unknown command exits with error (SystemExit)."""
@@ -115,11 +120,11 @@ class TestCliStatus:
         out = capsys.readouterr().out
         assert "LOCKED" in out
 
-    def test_status_shows_env_fallback(self, capsys, mock_backend_no_keyring):
-        """No system keyring but cryptfile ready → environment fallback mode."""
+    def test_status_shows_env_mode(self, capsys, mock_backend_no_keyring):
+        """No keyring but the encrypted file is ready → env mode."""
         main(["status"])
         out = capsys.readouterr().out
-        assert "environment fallback" in out
+        assert "env mode" in out
         assert "plaintext" in out
 
 
@@ -164,7 +169,7 @@ class TestCliSet:
     ):
         """A key injected earlier exports the new value to new processes.
 
-        The keyring and the backup are not what a child process reads: without
+        The keyring and the file are not what a child process reads: without
         the re-inject, ``set`` left the variable exporting the old secret.
         """
         inputs = iter(["sk-new-secret", "master-pw"])
@@ -252,7 +257,7 @@ class TestCliSet:
         in_mem_env,
         monkeypatch,
     ):
-        """No system keyring → set dual-writes the environment + cryptfile."""
+        """No keyring → set dual-writes file + env."""
         inputs = iter(["sk-env-fallback-secret", "master-pw"])
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": next(inputs)
@@ -260,7 +265,7 @@ class TestCliSet:
         assert main(["set", "test/key"]) == 0
         captured = capsys.readouterr()
         assert "Stored: test/key" in captured.out
-        assert "environment fallback" in captured.err
+        assert "no keyring" in captured.err
         assert in_mem_cryptfile.get("test/key") == "sk-env-fallback-secret"
         assert in_mem_env.get("test/key") == "sk-env-fallback-secret"
 
@@ -272,7 +277,7 @@ class TestCliSet:
         in_mem_env,
         monkeypatch,
     ):
-        """Environment write failure after the backup write → rollback."""
+        """Environment write failure after the file write → rollback."""
         inputs = iter(["sk-secret", "master-pw"])
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": next(inputs)
@@ -344,7 +349,7 @@ class TestCliGet:
     def test_get_from_env_fallback_needs_no_master_password(
         self, capsys, mock_backend_no_keyring, in_mem_env, monkeypatch
     ):
-        """No keyring: the environment answers, with no password prompt."""
+        """No keyring: env answers, with no password prompt."""
         monkeypatch.setattr(
             "credstore.__main__.masked_input",
             lambda prompt="": pytest.fail("must not prompt for a password"),
@@ -356,10 +361,10 @@ class TestCliGet:
         assert "sk-e…long" in out
         assert "sk-env-secret-value-long" not in out
 
-    def test_get_env_fallback_not_found(self, capsys, mock_backend_no_keyring):
+    def test_get_env_mode_not_found(self, capsys, mock_backend_no_keyring):
         assert main(["get", "nonexistent/key"]) == 1
         err = capsys.readouterr().err
-        assert "environment fallback" in err
+        assert "Not found in env" in err
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -393,7 +398,7 @@ class TestCliGetPassword:
     def test_dual_query_only_in_cryptfile(
         self, mock_backend, in_mem_cryptfile, monkeypatch
     ):
-        """Key in cryptfile but not keyring → error, suggests reset-keyring."""
+        """Key in cryptfile but not keyring → error, suggests sync."""
         in_mem_cryptfile["test/key"] = "sk-cf-only"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
@@ -404,7 +409,7 @@ class TestCliGetPassword:
     def test_dual_query_only_in_keyring(
         self, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Key in keyring but not cryptfile → error, suggests reset-backup."""
+        """Key in keyring but not the file → error, suggests update-file."""
         in_mem_store["test/key"] = "sk-kr-only"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
@@ -440,7 +445,7 @@ class TestCliGetPassword:
     def test_get_password_cryptfile_only_mode(
         self, capsys, mock_backend_no_keyring, in_mem_cryptfile, monkeypatch
     ):
-        """No system keyring: cryptfile is authoritative — value printed."""
+        """No keyring: the file is authoritative — value printed."""
         in_mem_cryptfile["test/key"] = "sk-cryptfile-value"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
@@ -458,7 +463,7 @@ class TestCliGetPassword:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """Environment + backup agree → plaintext, no inconsistent verdict."""
+        """env + file agree → plaintext, no inconsistent verdict."""
         in_mem_env["test/key"] = "sk-env-match"
         in_mem_cryptfile["test/key"] = "sk-env-match"
         monkeypatch.setattr(
@@ -477,7 +482,7 @@ class TestCliGetPassword:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """Environment and backup disagree → error, as in keyring mode."""
+        """env and the file disagree → error, as in keyring mode."""
         in_mem_env["test/key"] = "sk-env-a"
         in_mem_cryptfile["test/key"] = "sk-env-b"
         monkeypatch.setattr(
@@ -486,25 +491,27 @@ class TestCliGetPassword:
 
         assert main(["get", "--password", "test/key"]) == 1
 
-    def test_dual_query_initialises_the_backend_before_the_backup_check(
+    def test_dual_query_initialises_the_backend_before_the_file_check(
         self, capsys, monkeypatch, tmp_path, clean_backend_state
     ):
-        """A backup file on disk is enough; the backend must be initialised first.
+        """A file on disk is enough; the backend must be initialised first.
 
         `has_master_key()` reads the module's `_cryptfile`, which is None until
         `init_backend()` has run.  The default `get` path reached the check
         without initialising it, so `get --password` answered "no encrypted
-        backup yet" for a store whose `credentials.crypt` was right there — while
+        file yet" for a store whose `credentials.crypt` was right there — while
         the bare listing, which *does* initialise, showed the same key as
         synced.
         """
         import credstore._backend as backend
         import credstore._store as store_mod
 
-        backup = tmp_path / "credentials.crypt"
-        backup.write_bytes(b"")
-        monkeypatch.setattr("credstore._config.get_cryptfile_path", lambda: str(backup))
-        # The system keyring is not this test's subject, and its real probe
+        file_path = tmp_path / "credentials.crypt"
+        file_path.write_bytes(b"")
+        monkeypatch.setattr(
+            "credstore._config.get_cryptfile_path", lambda: str(file_path)
+        )
+        # The keyring is not this test's subject, and its real probe
         # would read the machine's credential manager.
         monkeypatch.setattr(backend, "_init_system", lambda: object())
         monkeypatch.setattr(store_mod, "get_credential", lambda key: "sk-same")
@@ -518,7 +525,7 @@ class TestCliGetPassword:
         assert main(["get", "--password", "test/key"]) == 0
         out = capsys.readouterr()
         assert "sk-same" in out.out
-        assert "no encrypted backup" not in out.err
+        assert "no encrypted file" not in out.err
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -548,7 +555,7 @@ class TestCliDelete:
     def test_delete_warns_when_keyring_survives(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Only the cryptfile copy was removed — warn that the keyring one remains."""
+        """Only the file copy was removed — warn that the keyring one remains."""
         import credstore._store as sm
 
         monkeypatch.setattr(sm, "delete_credential", lambda k: False)
@@ -558,13 +565,13 @@ class TestCliDelete:
         )
         assert main(["remove", "test/key"]) == 0
         out, err = capsys.readouterr()
-        assert "Deleted from encrypted backup" in out
-        assert "remains in the system keyring" in err
+        assert "Deleted from the encrypted file" in out
+        assert "remains in the keyring" in err
 
-    def test_delete_warns_when_cryptfile_survives(
+    def test_delete_warns_when_file_survives(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Only the keyring copy was removed — warn that the backup remains."""
+        """Only the keyring copy was removed — warn that the file remains."""
         import credstore._store as sm
 
         monkeypatch.setattr(
@@ -576,13 +583,13 @@ class TestCliDelete:
         in_mem_store["test/key"] = "secret"
         assert main(["remove", "test/key"]) == 0
         out, err = capsys.readouterr()
-        assert "Deleted from system keyring" in out
-        assert "remains in the encrypted backup" in err
+        assert "Deleted from keyring" in out
+        assert "remains in the encrypted file" in err
 
-    def test_delete_no_backup_copy_is_plain_success(
+    def test_delete_no_file_copy_is_plain_success(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Keyring deleted, no cryptfile copy existed → plain 'Deleted', no warning."""
+        """Keyring deleted, no file copy existed → plain 'Deleted', no warning."""
         in_mem_store["test/key"] = "secret"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "test-master-pw"
@@ -592,13 +599,13 @@ class TestCliDelete:
         assert "Deleted: test/key" in out
         assert "Warning" not in err
 
-    def test_delete_without_any_backup_does_not_prompt(
+    def test_delete_without_any_file_does_not_prompt(
         self, capsys, mock_backend, in_mem_store, monkeypatch
     ):
-        """No cryptfile configured → no master-password prompt, no bogus warning.
+        """No encrypted file configured → no master-password prompt, no bogus warning.
 
-        Prompting would be worse than useless: unlocking a cryptfile that does
-        not exist *creates* it, keyed to whatever was typed (see
+        Prompting would be worse than useless: unlocking a file that does not
+        exist *creates* it, keyed to whatever was typed (see
         _backend.unlocked_cryptfile).
         """
         import credstore._backend as backend
@@ -612,18 +619,18 @@ class TestCliDelete:
 
         assert main(["remove", "test/key"]) == 0
         out, err = capsys.readouterr()
-        assert "Deleted from system keyring: test/key" in out
-        assert "no encrypted backup" in err
-        assert "remains in the encrypted backup" not in err
+        assert "Deleted from keyring: test/key" in out
+        assert "no encrypted file" in err
+        assert "remains in the encrypted file" not in err
 
-    def test_delete_cryptfile_only_mode_does_not_warn_about_keyring(
+    def test_delete_file_only_mode_does_not_warn_about_keyring(
         self, capsys, mock_backend_no_keyring, in_mem_cryptfile, monkeypatch
     ):
-        """Cryptfile-only: the backup copy is gone and there is no keyring copy.
+        """File-only: the file copy is gone and there is no keyring copy.
 
-        The old wording claimed the credential "remains in the system keyring"
-        — there is no system keyring on that platform, and 'reset-backup'
-        cannot enumerate one there either.
+        The old wording claimed the credential "remains in the keyring" —
+        there is no keyring on that platform, and an 'update-file' would
+        have nothing to read back there either.
         """
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "test-master-pw"
@@ -632,10 +639,10 @@ class TestCliDelete:
 
         assert main(["remove", "test/key"]) == 0
         out, err = capsys.readouterr()
-        assert "Deleted from encrypted backup" in out
-        assert "remains in the system keyring" not in err
+        assert "Deleted from the encrypted file" in out
+        assert "remains in the keyring" not in err
 
-    def test_remove_env_fallback_deletes_both_stores(
+    def test_remove_env_mode_deletes_both_mechanisms(
         self,
         capsys,
         mock_backend_no_keyring,
@@ -643,7 +650,7 @@ class TestCliDelete:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """No keyring: remove clears the environment copy and the backup."""
+        """No keyring: remove clears the env copy and the file."""
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "test-master-pw"
         )
@@ -673,7 +680,7 @@ class TestCliCopy:
         # Windows registry, and a True would make copy write to it.
         monkeypatch.setattr("credstore.__main__.is_injected", lambda key: False)
 
-    def test_copy_writes_both_stores(
+    def test_copy_writes_both_mechanisms(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
         self._inputs(monkeypatch, "master-pw")
@@ -683,10 +690,10 @@ class TestCliCopy:
         assert in_mem_store["dst/key"] == "sk-value"
         assert in_mem_cryptfile["dst/key"] == "sk-value"
 
-    def test_copy_already_synced_in_both_stores(
+    def test_copy_already_synced_in_both_mechanisms(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Both stores match → no-op, reported as such."""
+        """Both mechanisms match → no-op, reported as such."""
         self._inputs(monkeypatch, "master-pw")
         in_mem_store["src/key"] = "sk-value"
         in_mem_store["dst/key"] = "sk-value"
@@ -698,11 +705,11 @@ class TestCliCopy:
     def test_copy_repairs_keyring_only_destination(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Present in the keyring but missing from the backup → repair it.
+        """Present in the keyring but missing from the file → repair it.
 
         Declaring "Already synced" from the keyring alone left the encrypted
-        backup — the copy this command exists to make — without the entry,
-        so `reset-keyring` had nothing to restore from.
+        file — the copy this command exists to make — without the entry, so
+        `sync` had nothing to restore from.
         """
         self._inputs(monkeypatch, "master-pw")
         in_mem_store["src/key"] = "sk-value"
@@ -728,8 +735,8 @@ class TestCliCopy:
 
 @pytest.mark.usefixtures("_tty")
 class TestCliList:
-    def test_unreadable_backup_entry_is_a_mismatch_not_a_crash(self, monkeypatch):
-        """A backup entry sealed under an unrecoverable spelling cannot abort
+    def test_unreadable_file_entry_is_a_mismatch_not_a_crash(self, monkeypatch):
+        """A file entry sealed under an unrecoverable spelling cannot abort
         the whole listing.
 
         The key is present in cryptfile_keys, so the row has to say something
@@ -804,7 +811,7 @@ class TestCliList:
     def test_list_with_synced_keys(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Keys in both stores with same value → show 'synced'."""
+        """Keys in both mechanisms with same value → show 'synced'."""
         in_mem_store["svc/k1"] = "same-val"
         in_mem_cryptfile["svc/k1"] = "same-val"
         # Make _enumerate_system_keyring return this key
@@ -826,7 +833,7 @@ class TestCliList:
     def test_list_with_mismatched_keys(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """Keys in both stores with different values → show 'MISMATCH'."""
+        """Keys in both mechanisms with different values → show 'MISMATCH'."""
         in_mem_store["svc/k1"] = "val-a"
         in_mem_cryptfile["svc/k1"] = "val-b"
         # Make _enumerate_system_keyring return this key
@@ -860,7 +867,7 @@ class TestCliList:
         assert main([]) == 0
         return capsys.readouterr().out
 
-    def test_list_env_value_compared_with_backup(
+    def test_list_env_value_compared_with_file(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
         """A stale exported variable is reported as a mismatch.
@@ -876,10 +883,10 @@ class TestCliList:
         assert "≠" in out
         assert "synced" not in out
 
-    def test_list_env_matching_backup_is_synced(
+    def test_list_env_matching_file_is_synced(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """ENV ✔ now means "matches the backup", so equal values are synced."""
+        """ENV ✔ now means "matches the file", so equal values are synced."""
         in_mem_store["svc/k1"] = "truth"
         in_mem_cryptfile["svc/k1"] = "truth"
         out = self._list_with_env(capsys, monkeypatch, {"svc/k1": "truth"})
@@ -896,7 +903,7 @@ class TestCliList:
         assert "synced" in out
         assert "≠" not in out
 
-    def test_list_keyring_value_compared_with_backup(
+    def test_list_keyring_value_compared_with_file(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
         """A divergent keyring copy marks the keyring column, not just STATUS."""
@@ -906,13 +913,13 @@ class TestCliList:
         assert "MISMATCH" in out
         assert "≠" in out
 
-    def test_list_without_backup_compares_env_with_keyring(
+    def test_list_without_file_compares_env_with_keyring(
         self, capsys, mock_backend_locked, in_mem_store, monkeypatch
     ):
-        """No readable backup: the keyring value is the reference.
+        """No readable file: the keyring value is the reference.
 
-        The keyring is what `reset-backup` will write from, so a stale
-        environment copy is measured against it.
+        The keyring is what an `update-file --keyring` will write from, so a
+        stale environment copy is measured against it.
         """
         in_mem_store["svc/k1"] = "truth"
         monkeypatch.setattr(
@@ -926,10 +933,10 @@ class TestCliList:
         assert "MISMATCH" in out
         assert "≠" in out
 
-    def test_list_without_backup_env_matching_keyring_is_not_mismatch(
+    def test_list_without_file_env_matching_keyring_is_not_mismatch(
         self, capsys, mock_backend_locked, in_mem_store, monkeypatch
     ):
-        """Matching the keyring is enough when there is no backup to match."""
+        """Matching the keyring is enough when there is no file to match."""
         in_mem_store["svc/k1"] = "truth"
         monkeypatch.setattr(
             "credstore.__main__._enumerate_system_keyring",
@@ -948,7 +955,7 @@ class TestCliList:
     ):
         """macOS/Linux: the keyring is unknowable, the env copy is not.
 
-        The row keeps its "in backup" verdict for the keyring, but a stale
+        The row keeps its "in file" verdict for the keyring, but a stale
         environment copy is still a verifiable mismatch and is reported.
         """
         in_mem_store["svc/k1"] = "truth"
@@ -959,19 +966,19 @@ class TestCliList:
         assert "MISMATCH" in out
         assert "≠" in out
 
-    def test_list_with_cryptfile_only(
+    def test_list_with_file_only(
         self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
     ):
-        """Key only in cryptfile → show 'cryptfile only' and suggest reset-keyring."""
+        """Key only in the file → show 'file only' and suggest sync."""
         in_mem_cryptfile["svc/k1"] = "v1"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
         assert main([]) == 0
         out = capsys.readouterr().out
-        assert "reset-keyring" in out
+        assert "credstore sync" in out
 
-    def test_list_env_fallback_uses_env_as_primary_store(
+    def test_list_env_mode_uses_env_as_live_mechanism(
         self,
         capsys,
         mock_backend_no_keyring,
@@ -979,7 +986,7 @@ class TestCliList:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """No keyring: the table's primary column is the environment."""
+        """No keyring: the table's live column is env."""
         in_mem_env["svc/k1"] = "v1"
         in_mem_cryptfile["svc/k1"] = "v1"
         monkeypatch.setattr(
@@ -989,17 +996,17 @@ class TestCliList:
         assert main([]) == 0
         out = capsys.readouterr().out
         assert "ENV FALLBACK" in out
-        assert "SYSTEM KEYRING" not in out
+        assert "KEYRING" not in out
         assert "synced" in out
 
-    def test_list_env_fallback_cryptfile_only_suggests_restore(
+    def test_list_env_mode_file_only_suggests_restore(
         self,
         capsys,
         mock_backend_no_keyring,
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """No keyring: a backup-only key is compared against the environment."""
+        """No keyring: a file-only key is compared against env."""
         in_mem_cryptfile["svc/k1"] = "v1"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
@@ -1007,17 +1014,17 @@ class TestCliList:
 
         assert main([]) == 0
         out = capsys.readouterr().out
-        assert "cryptfile only" in out
-        assert "environment fallback" in out
+        assert "file only" in out
+        assert "ENV FALLBACK" in out
 
     def test_list_without_keyring_enumeration(
         self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
     ):
         """No list API for the keyring (macOS, Linux) → say so, don't guess.
 
-        Reporting "cryptfile only" for every credential claimed something
-        about a store that was never read, and nagged the user to run
-        `reset-keyring` for credentials that were never missing.
+        Reporting "file only" for every credential claimed something about a
+        mechanism that was never read, and nagged the user to run
+        `sync` for credentials that were never missing.
         """
         monkeypatch.setattr("credstore.__main__.enumeration_supported", lambda: False)
         in_mem_cryptfile["svc/k1"] = "v1"
@@ -1027,9 +1034,9 @@ class TestCliList:
 
         assert main([]) == 0
         out = capsys.readouterr().out
-        assert "in backup" in out
-        assert "cryptfile only" not in out
-        assert "reset-keyring" not in out
+        assert "in file" in out
+        assert "file only" not in out
+        assert "credstore sync" not in out
         assert "cannot be listed on this platform" in out
 
     def test_list_lowercase_key_synced_single_row(
@@ -1037,9 +1044,9 @@ class TestCliList:
     ):
         """A lowercase key in both stores shows ONE synced row.
 
-        Cryptfile keys are normalized to UPPER, keyring enumeration keeps
+        File keys are normalized to UPPER, keyring enumeration keeps
         raw case — the two must be matched case-insensitively or this key
-        appears twice (once 'keyring only', once 'cryptfile only').
+        appears twice (once 'keyring only', once 'file only').
         """
         in_mem_store["mcp_oauth_test-server"] = "tok"
         in_mem_cryptfile["mcp_oauth_test-server"] = "tok"
@@ -1059,13 +1066,13 @@ class TestCliList:
 
 
 # ═══════════════════════════════════════════════════════════════
-# reset-keyring
+# sync (file → keyring, or file → env when no keyring is available)
 # ═══════════════════════════════════════════════════════════════
 
 
 @pytest.mark.usefixtures("_tty")
-class TestCliResetKeyring:
-    def test_reset_keyring_success(
+class TestCliSync:
+    def test_sync_all_to_keyring(
         self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
         in_mem_cryptfile["test/a"] = "val-a"
@@ -1073,45 +1080,15 @@ class TestCliResetKeyring:
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
-        assert main(["reset-keyring"]) == 0
+
+        assert main(["sync"]) == 0
         out = capsys.readouterr().out
-        assert "Restored 2" in out
+        assert "Synced 2" in out
+        assert "to the keyring" in out
         assert in_mem_store["test/a"] == "val-a"
         assert in_mem_store["test/b"] == "val-b"
 
-    def test_reset_keyring_without_keyring_points_to_reset_env(
-        self, capsys, mock_backend_no_keyring
-    ):
-        """No keyring: reset-keyring explains the environment counterpart."""
-        assert main(["reset-keyring"]) == 1
-        err = capsys.readouterr().err
-        assert "no system keyring" in err
-        assert "reset-env" in err
-
-    def test_reset_keyring_failure(self, mock_backend, in_mem_cryptfile, monkeypatch):
-        """reset_credentials raises → exit 1, master_pw cleaned up."""
-        in_mem_cryptfile["test/a"] = "val-a"
-        monkeypatch.setattr(
-            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
-        )
-        import credstore._store as sm
-
-        monkeypatch.setattr(
-            sm,
-            "reset_credentials",
-            lambda mp: (_ for _ in ()).throw(RuntimeError("boom")),
-        )
-        assert main(["reset-keyring"]) == 1
-
-
-# ═══════════════════════════════════════════════════════════════
-# reset-env
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.usefixtures("_tty")
-class TestCliResetEnv:
-    def test_reset_env_restores_to_environment_fallback(
+    def test_sync_all_to_env_without_keyring(
         self,
         capsys,
         mock_backend_no_keyring,
@@ -1119,70 +1096,36 @@ class TestCliResetEnv:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """No keyring: reset-env restores the backup into the environment."""
+        """No keyring: sync restores the file into env automatically."""
         in_mem_cryptfile["test/a"] = "val-a"
         in_mem_cryptfile["test/b"] = "val-b"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
 
-        assert main(["reset-env"]) == 0
+        assert main(["sync"]) == 0
         out = capsys.readouterr().out
-        assert "Restored 2" in out
-        assert "environment fallback" in out
+        assert "Synced 2" in out
+        assert "to the env" in out
         assert in_mem_env["test/a"] == "val-a"
         assert in_mem_env["test/b"] == "val-b"
 
-    def test_reset_env_refused_when_keyring_available(self, capsys, mock_backend):
-        """With a keyring the fallback is not in use — point at inject."""
-        assert main(["reset-env"]) == 1
-        err = capsys.readouterr().err
-        assert "not in use" in err
-        assert "inject" in err
-
-    def test_reset_env_failure(
-        self, mock_backend_no_keyring, in_mem_cryptfile, monkeypatch
+    def test_sync_one_key(
+        self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
     ):
-        """reset_environment raises → exit 1, master_pw cleaned up."""
-        import credstore._store as sm
-
+        """With a KEY, only that credential is restored."""
+        in_mem_cryptfile["test/a"] = "val-a"
+        in_mem_cryptfile["test/b"] = "val-b"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
-        monkeypatch.setattr(
-            sm,
-            "reset_environment_credentials",
-            lambda mp: (_ for _ in ()).throw(RuntimeError("boom")),
-        )
-        assert main(["reset-env"]) == 1
 
-
-# ═══════════════════════════════════════════════════════════════
-# reset-backup
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.usefixtures("_tty")
-class TestCliResetBackup:
-    def test_reset_backup_no_credentials(self, capsys, mock_backend, monkeypatch):
-        """No credentials in keyring → inform and exit 0."""
-        monkeypatch.setattr(
-            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
-        )
-        assert main(["reset-backup"]) == 0
+        assert main(["sync", "test/a"]) == 0
         out = capsys.readouterr().out
-        assert "No credentials" in out
+        assert "Synced test/a" in out
+        assert in_mem_store == {"test/a": "val-a"}
 
-    def test_reset_backup_cryptfile_not_available(
-        self, mock_backend_no_cryptfile, monkeypatch
-    ):
-        """cf is None → exit 1."""
-        monkeypatch.setattr(
-            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
-        )
-        assert main(["reset-backup"]) == 1
-
-    def test_reset_backup_env_fallback_syncs_environment(
+    def test_sync_one_key_to_env_without_keyring(
         self,
         capsys,
         mock_backend_no_keyring,
@@ -1190,46 +1133,270 @@ class TestCliResetBackup:
         in_mem_cryptfile,
         monkeypatch,
     ):
-        """No keyring: reset-backup writes the environment values to the backup."""
-        in_mem_env["test/a"] = "val-a"
-        # Known to the backup, but with no environment copy to sync.
+        in_mem_cryptfile["test/a"] = "val-a"
         in_mem_cryptfile["test/b"] = "val-b"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
 
-        assert main(["reset-backup"]) == 0
+        assert main(["sync", "test/b"]) == 0
+        out = capsys.readouterr().out
+        assert "Synced test/b" in out
+        assert in_mem_env == {"test/b": "val-b"}
+
+    def test_sync_missing_key(
+        self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["sync", "test/missing"]) == 1
+        err = capsys.readouterr().err
+        assert "not found in the encrypted file" in err
+        assert "test/missing" in err
+
+    def test_sync_wrong_password(
+        self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
+    ):
+        """ValueError from the unlock step is reported as a password error."""
+        import credstore._store as sm
+
+        in_mem_cryptfile["test/a"] = "val-a"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+        monkeypatch.setattr(
+            sm,
+            "sync_credentials",
+            lambda mp, key=None: (_ for _ in ()).throw(
+                ValueError("Incorrect Password")
+            ),
+        )
+
+        assert main(["sync"]) == 1
+        assert "incorrect master password" in capsys.readouterr().err
+
+    def test_sync_failure(self, mock_backend, in_mem_cryptfile, monkeypatch):
+        """sync_credentials raises → exit 1, master_pw cleaned up."""
+        import credstore._store as sm
+
+        in_mem_cryptfile["test/a"] = "val-a"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+        monkeypatch.setattr(
+            sm,
+            "sync_credentials",
+            lambda mp, key=None: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+
+        assert main(["sync"]) == 1
+
+
+# ═══════════════════════════════════════════════════════════════
+# update-file
+# ═══════════════════════════════════════════════════════════════
+
+
+@pytest.mark.usefixtures("_tty")
+class TestCliUpdateFile:
+    def test_update_file_keyring_all_updates_every_entry(
+        self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
+    ):
+        """--keyring without KEY writes every credential the keyring holds."""
+        monkeypatch.setattr(
+            "credstore.__main__._enumerate_system_keyring",
+            lambda service, with_values=False: [
+                ("test/a", "val-a"),
+                ("test/b", "val-b"),
+            ],
+        )
+        in_mem_cryptfile["test/a"] = "old-a"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "--keyring"]) == 0
+        out = capsys.readouterr().out
+        assert "Found 2 credential(s) in the keyring" in out
+        assert "Updated 2 credential(s)" in out
+        assert in_mem_cryptfile["test/a"] == "val-a"
+        assert in_mem_cryptfile["test/b"] == "val-b"
+
+    def test_update_file_keyring_all_needs_enumeration(
+        self, capsys, mock_backend, monkeypatch
+    ):
+        """Without the keyring's list API, an all-key update cannot run."""
+        monkeypatch.setattr("credstore.__main__.enumeration_supported", lambda: False)
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input",
+            lambda prompt="": pytest.fail("must not prompt"),
+        )
+
+        assert main(["update-file", "--keyring"]) == 1
+        err = capsys.readouterr().err
+        assert "cannot be listed" in err
+        assert "KEY" in err
+
+    def test_update_file_requires_explicit_source(self):
+        """The source is never inferred — one of --keyring/--env is required."""
+        with pytest.raises(SystemExit) as exc:
+            main(["update-file", "test/key"])
+        assert exc.value.code == 2
+
+    def test_update_file_keyring_updates_one(
+        self, capsys, mock_backend, in_mem_store, in_mem_cryptfile, monkeypatch
+    ):
+        """--keyring KEY rewrites just that file entry."""
+        in_mem_store["test/key"] = "new-value"
+        in_mem_cryptfile["test/key"] = "old-value"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "test/key", "--keyring"]) == 0
+        out = capsys.readouterr().out
+        assert "Updated test/key" in out
+        assert in_mem_cryptfile["test/key"] == "new-value"
+
+    def test_update_file_keyring_missing_key(
+        self, capsys, mock_backend, in_mem_cryptfile, monkeypatch
+    ):
+        """A KEY the keyring does not hold is an error, with no prompt."""
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input",
+            lambda prompt="": pytest.fail("must not prompt"),
+        )
+
+        assert main(["update-file", "test/missing", "--keyring"]) == 1
+        assert "not found in the keyring" in capsys.readouterr().err
+        assert "test/missing" not in in_mem_cryptfile
+
+    def test_update_file_keyring_unavailable(
+        self, capsys, mock_backend_no_keyring, monkeypatch
+    ):
+        """--keyring is an error in env mode, with or without a KEY."""
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input",
+            lambda prompt="": pytest.fail("must not prompt"),
+        )
+
+        assert main(["update-file", "--keyring"]) == 1
+        assert main(["update-file", "test/key", "--keyring"]) == 1
+        assert "keyring backend not available" in capsys.readouterr().err
+
+    def test_update_file_backend_not_available(
+        self, mock_backend_no_cryptfile, in_mem_store, monkeypatch
+    ):
+        """cf is None → exit 1."""
+        in_mem_store["test/k"] = "val"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "test/k", "--keyring"]) == 1
+
+    def test_update_file_env_mode_syncs_environment(
+        self,
+        capsys,
+        mock_backend_no_keyring,
+        in_mem_env,
+        in_mem_cryptfile,
+        monkeypatch,
+    ):
+        """No keyring: update-file writes the env values to the file."""
+        in_mem_env["test/a"] = "val-a"
+        # Known to the file, but with no env copy to sync.
+        in_mem_cryptfile["test/b"] = "val-b"
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "--env"]) == 0
         out, err = capsys.readouterr()
-        assert "environment fallback" in out
-        assert "Reset 1 credential(s)" in out
+        assert "Found 2 credential(s) in env" in out
+        assert "Updated 1 credential(s)" in out
         assert in_mem_cryptfile["test/a"] == "val-a"
         assert "test/b" in err
 
-    def test_reset_backup_env_fallback_nothing_to_sync(
+    def test_update_file_env_all_from_a_keyring_machine(
+        self,
+        capsys,
+        mock_backend,
+        in_mem_env,
+        in_mem_cryptfile,
+        monkeypatch,
+    ):
+        """--env works even where a keyring is available."""
+        in_mem_env["test/a"] = "val-a"
+        monkeypatch.setattr("credstore._envstore.get_secret", in_mem_env.get)
+        monkeypatch.setattr("credstore._envstore.list_keys", lambda: list(in_mem_env))
+        monkeypatch.setattr("credstore._envstore.names", lambda: list(in_mem_env))
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "--env"]) == 0
+        out = capsys.readouterr().out
+        assert "Updated 1 credential(s)" in out
+        assert in_mem_cryptfile["test/a"] == "val-a"
+
+    def test_update_file_env_single_key(
+        self,
+        capsys,
+        mock_backend,
+        in_mem_env,
+        in_mem_cryptfile,
+        monkeypatch,
+    ):
+        """A KEY limits the env update to that entry."""
+        in_mem_env["test/a"] = "new-a"
+        in_mem_cryptfile["test/a"] = "old-a"
+        in_mem_cryptfile["test/b"] = "keep-b"
+        monkeypatch.setattr("credstore._envstore.get_secret", in_mem_env.get)
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input", lambda prompt="": "master-pw"
+        )
+
+        assert main(["update-file", "test/a", "--env"]) == 0
+        out = capsys.readouterr().out
+        assert "Updated test/a" in out
+        assert in_mem_cryptfile["test/a"] == "new-a"
+        assert in_mem_cryptfile["test/b"] == "keep-b"
+
+    def test_update_file_env_single_key_missing(
+        self, capsys, mock_backend, monkeypatch
+    ):
+        """A KEY env does not hold is an error, with no prompt."""
+        monkeypatch.setattr("credstore._envstore.get_secret", lambda key: None)
+        monkeypatch.setattr(
+            "credstore.__main__.masked_input",
+            lambda prompt="": pytest.fail("must not prompt"),
+        )
+
+        assert main(["update-file", "test/missing", "--env"]) == 1
+        assert "not found in env" in capsys.readouterr().err
+
+    def test_update_file_env_mode_nothing_to_sync(
         self, capsys, mock_backend_no_keyring, monkeypatch
     ):
-        """Empty environment and backup → no prompt, nothing to do."""
+        """Empty env and file → no prompt, nothing to do."""
         monkeypatch.setattr(
             "credstore.__main__.masked_input",
             lambda prompt="": pytest.fail("must not prompt with nothing to sync"),
         )
 
-        assert main(["reset-backup"]) == 0
+        assert main(["update-file", "--env"]) == 0
         out = capsys.readouterr().out
-        assert "No credentials found in the environment fallback." in out
+        assert "No credentials found in env." in out
 
-    def test_reset_backup_wrong_password(self, mock_backend, monkeypatch):
+    def test_update_file_wrong_password(self, mock_backend, in_mem_store, monkeypatch):
         """unlocked_cryptfile raises ValueError → exit 1."""
+        in_mem_store["test/k"] = "val"
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
-
-        # Mock _enumerate_system_keyring to return entries so we reach the cryptfile unlock
-        monkeypatch.setattr(
-            "credstore.__main__._enumerate_system_keyring",
-            lambda service, with_values=False: [("test/k", "val")],
-        )
-        # Mock unlocked_cryptfile to raise ValueError (wrong password)
         from contextlib import contextmanager
 
         import credstore._backend as be
@@ -1239,7 +1406,7 @@ class TestCliResetBackup:
             yield (_ for _ in ()).throw(ValueError("wrong password"))
 
         monkeypatch.setattr(be, "unlocked_cryptfile", _fail_unlock)
-        assert main(["reset-backup"]) == 1
+        assert main(["update-file", "test/k", "--keyring"]) == 1
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1411,7 +1578,7 @@ class TestCliInject:
     def test_inject_cryptfile_only(
         self, capsys, mock_backend_no_keyring, in_mem_cryptfile, monkeypatch
     ):
-        """No system keyring → inject reads from cryptfile (prompts master pw)."""
+        """No keyring → inject reads from the file (prompts master pw)."""
         in_mem_cryptfile["MY_KEY"] = "sk-from-cryptfile"
         inputs = iter(["master-pw"])
         monkeypatch.setattr(
@@ -1424,7 +1591,7 @@ class TestCliInject:
     def test_inject_cryptfile_only_not_found(
         self, capsys, mock_backend_no_keyring, monkeypatch
     ):
-        """No system keyring, key not in cryptfile → error."""
+        """No keyring, key not in the file → error."""
         monkeypatch.setattr(
             "credstore.__main__.masked_input", lambda prompt="": "master-pw"
         )
@@ -1443,6 +1610,24 @@ class TestCliInject:
         assert main(["inject", "MY_KEY", "--shell", "bash"]) == 0
         out = capsys.readouterr().out
         assert "export MY_KEY='sk-env-value'" in out
+
+    def test_inject_escapes_non_env_safe_key(self, capsys, mock_backend, in_mem_store):
+        """A key no shell can use verbatim is exported under its escaped name."""
+        in_mem_store["gh/cli-token"] = "tok"
+
+        assert main(["inject", "gh/cli-token", "--shell", "bash"]) == 0
+        out, err = capsys.readouterr()
+        assert "export CREDSTORE_KEY_gh_2Fcli_2Dtoken='tok'" in out
+        assert "stored as CREDSTORE_KEY_gh_2Fcli_2Dtoken" in err
+
+    def test_inject_env_mode_uses_escaped_name(
+        self, capsys, mock_backend_no_keyring, in_mem_env
+    ):
+        in_mem_env["gh/cli-token"] = "tok"
+
+        assert main(["inject", "gh/cli-token", "--shell", "bash"]) == 0
+        out = capsys.readouterr().out
+        assert "export CREDSTORE_KEY_gh_2Fcli_2Dtoken='tok'" in out
 
 
 @pytest.mark.usefixtures("_tty")
@@ -1491,6 +1676,22 @@ class TestCliUninject:
         assert "MY_KEY" not in in_mem_env
         out = capsys.readouterr().out
         assert "unset MY_KEY" in out
+
+    def test_uninject_escapes_non_env_safe_key(self, capsys, mock_backend):
+        """unset must name the same variable inject persisted."""
+        assert main(["uninject", "gh/cli-token", "--shell", "bash"]) == 0
+        out = capsys.readouterr().out
+        assert "unset CREDSTORE_KEY_gh_2Fcli_2Dtoken" in out
+
+    def test_uninject_env_mode_uses_escaped_name(
+        self, capsys, mock_backend_no_keyring, in_mem_env
+    ):
+        in_mem_env["gh/cli-token"] = "secret"
+
+        assert main(["uninject", "gh/cli-token", "--shell", "bash"]) == 0
+        assert "gh/cli-token" not in in_mem_env
+        out = capsys.readouterr().out
+        assert "unset CREDSTORE_KEY_gh_2Fcli_2Dtoken" in out
 
 
 class TestCliInjectNonTty:
@@ -1592,7 +1793,7 @@ class TestEnumerateSystemKeyring:
 
 @pytest.fixture
 def mock_backend(base_backend, cli_store):
-    """Full mock: system keyring + cryptfile both available."""
+    """Full mock: keyring + file both available."""
     return base_backend
 
 
@@ -1630,7 +1831,7 @@ def mock_backend_locked(base_backend, cli_store, monkeypatch):
 
 @pytest.fixture
 def mock_backend_no_cryptfile(base_backend, cli_store, monkeypatch):
-    """Mock where system keyring is available but cryptfile is not installed."""
+    """Mock where the keyring is available but the file backend is not installed."""
     import credstore._backend as backend
     import credstore._store as sm
 
@@ -1661,7 +1862,7 @@ def mock_backend_no_cryptfile(base_backend, cli_store, monkeypatch):
 
 @pytest.fixture
 def mock_backend_no_keyring(base_backend, cli_store, in_mem_env, monkeypatch):
-    """Mock where the system keyring is unavailable (environment fallback)."""
+    """Mock where the keyring is unavailable (env mode)."""
     import credstore._backend as backend
     import credstore._store as sm
 
@@ -1691,7 +1892,7 @@ def mock_backend_no_keyring(base_backend, cli_store, in_mem_env, monkeypatch):
         },
     )
 
-    # The environment is the primary store in this mode.  Route the
+    # env is the live mechanism in this mode.  Route the
     # module-level API and _envstore at one in-memory dict so no test
     # touches the host's real registry / env file.
     monkeypatch.setattr(sm, "get_credential", in_mem_env.get)

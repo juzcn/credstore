@@ -79,8 +79,8 @@ class TestCredentialStore:
         store.set("myapp/provider/deepseek", "sk-key")
         assert store.get("myapp/provider/deepseek") == "sk-key"
 
-    def test_reset_restores_to_system(self, dual_store, monkeypatch):
-        """reset() reads from cryptfile and writes to system keyring."""
+    def test_sync_restores_all_to_system(self, dual_store, monkeypatch):
+        """sync() reads from the file and writes to the keyring."""
         store, data = dual_store
         data["cryptfile:key1"] = "val1"
         data["cryptfile:key2"] = "val2"
@@ -93,13 +93,13 @@ class TestCredentialStore:
         )
 
         assert store.get("key1") is None
-        count = store.reset("mock-password")
+        count = store.sync("mock-password")
         assert count == 2
         assert data["system:key1"] == "val1"
         assert data["system:key2"] == "val2"
 
     def test_get_system_only(self, dual_store):
-        """get() only reads from system keyring, not cryptfile."""
+        """get() only reads from the keyring, not the file."""
         store, data = dual_store
         data["cryptfile:only-cf"] = "from-cf"
         assert store.get("only-cf") is None
@@ -145,7 +145,7 @@ class TestResolveCryptfileEntry:
     def test_unrecoverable_spelling_raises(self):
         """An entry that exists but decrypts under no candidate must raise.
 
-        Reporting it as "absent" is what let `reset-keyring` and the
+        Reporting it as "absent" is what let `sync` and the
         `set-password` change path drop credentials without a word.
         """
         cf = _SealedCryptfile({"myApp/ApiKey": "mixed"})
@@ -153,10 +153,10 @@ class TestResolveCryptfileEntry:
             sm.resolve_cryptfile_entry(cf, "MYAPP/APIKEY")
 
 
-class TestResetKeepsSealedSpelling:
-    """reset() must restore under the spelling the cryptfile sealed."""
+class TestSyncKeepsSealedSpelling:
+    """sync() must restore under the spelling the cryptfile sealed."""
 
-    def test_reset_restores_lowercase_entry(self, dual_store, monkeypatch):
+    def test_sync_restores_lowercase_entry(self, dual_store, monkeypatch):
         store, data = dual_store
         monkeypatch.setattr(
             be,
@@ -172,13 +172,13 @@ class TestResetKeepsSealedSpelling:
             sm, "keyring_key_spellings", lambda service=DEFAULT_SERVICE: {}
         )
 
-        assert store.reset("pw") == 1
+        assert store.sync("pw") == 1
         # Restored under the sealed spelling — writing the canonical form into
-        # the keyring would leave the backup entry unreachable by that name.
+        # the keyring would leave the file entry unreachable by that name.
         assert data["system:myapp/api_key"] == "s3cret"
         assert "system:MYAPP/API_KEY" not in data
 
-    def test_reset_uses_keyring_spelling_for_mixed_case(self, dual_store, monkeypatch):
+    def test_sync_uses_keyring_spelling_for_mixed_case(self, dual_store, monkeypatch):
         store, data = dual_store
         monkeypatch.setattr(
             be,
@@ -196,20 +196,20 @@ class TestResetKeepsSealedSpelling:
             lambda service=DEFAULT_SERVICE: {"MYAPP/APIKEY": "myApp/ApiKey"},
         )
 
-        assert store.reset("pw") == 1
+        assert store.sync("pw") == 1
         assert data["system:myApp/ApiKey"] == "v"
 
     @pytest.mark.parametrize(
         "enumerable,advertises",
         [
-            # Where the keyring can be listed, re-syncing repairs the entry.
-            (True, "reset-backup"),
-            # Where it cannot (macOS, Linux), reset-backup would enumerate
-            # nothing and sync nothing — pointing at it is a dead end.
+            # Where the keyring can be listed, a per-key update repairs it.
+            (True, "update-file"),
+            # Where it cannot (macOS, Linux), there is no way to recover the
+            # spelling from the keyring — pointing at it is a dead end.
             (False, "credstore set"),
         ],
     )
-    def test_reset_reports_unreadable_entry(
+    def test_sync_reports_unreadable_entry(
         self, dual_store, monkeypatch, caplog, enumerable, advertises
     ):
         """A key that cannot be read back is skipped *loudly* and with a
@@ -233,18 +233,18 @@ class TestResetKeepsSealedSpelling:
         )
 
         with caplog.at_level(logging.WARNING, logger="credstore"):
-            assert store.reset("pw") == 0
-        assert "reset_skip" in caplog.text
+            assert store.sync("pw") == 0
+        assert "sync_skip" in caplog.text
         assert advertises in caplog.text
 
 
 @pytest.mark.integration
-class TestResetAgainstRealCryptfile:
+class TestSyncAgainstRealCryptfile:
     """The real encrypted file is what loses the key's case — test against it.
 
-    ``reset-keyring`` is the disaster-recovery command (the system keyring
-    was wiped, the backup is all that is left), so the file's case handling
-    has to hold for the library that actually writes it, not just a mock.
+    ``sync`` is the disaster-recovery command (the keyring was wiped, the
+    file is all that is left), so the file's case handling has to hold for
+    the library that actually writes it, not just a mock.
     """
 
     KEYS: ClassVar[dict[str, str]] = {
@@ -265,7 +265,7 @@ class TestResetAgainstRealCryptfile:
             cf.set_password(DEFAULT_SERVICE, key, secret)
         return cf
 
-    def test_reset_restores_every_key_under_its_own_spelling(
+    def test_sync_restores_every_key_under_its_own_spelling(
         self, tmp_path, monkeypatch
     ):
         cf = self._sealed_cryptfile(tmp_path)
@@ -273,7 +273,7 @@ class TestResetAgainstRealCryptfile:
         restored: dict[str, str] = {}
 
         class _WipedKeyring:
-            """A keyring that lost its values — the case reset-keyring exists for."""
+            """A keyring that lost its values — the case sync exists for."""
 
             def get_password(self, service, username):
                 return None
@@ -292,7 +292,7 @@ class TestResetAgainstRealCryptfile:
 
         # Every credential comes back — a name read out of the file is
         # canonicalised, so a lookup has to recover the sealed spelling.
-        assert store.reset("master-password") == len(self.KEYS)
+        assert store.sync("master-password") == len(self.KEYS)
         assert restored == self.KEYS
 
 
@@ -315,7 +315,7 @@ class TestCredentialStoreEdgeCases:
     """Tests for error paths and edge cases in CredentialStore."""
 
     def test_get_without_keyring(self, monkeypatch):
-        """No keyring → get() reads the environment fallback."""
+        """No keyring → get() reads env."""
         store = CredentialStore()
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
         monkeypatch.setattr(
@@ -338,7 +338,7 @@ class TestCredentialStoreEdgeCases:
         assert isinstance(result, list)
 
     def test_list_keys_without_keyring(self, monkeypatch):
-        """No keyring → list_keys() lists the environment fallback."""
+        """No keyring → list_keys() lists env."""
         store = CredentialStore()
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
         monkeypatch.setattr(be, "get_cryptfile", lambda: None)
@@ -346,7 +346,7 @@ class TestCredentialStoreEdgeCases:
         assert store.list_keys() == ["ENV_KEY"]
 
     def test_list_keys_env_fallback_prefers_env_spelling(self, monkeypatch, tmp_path):
-        """The backup folds names to upper case; the environment keeps them.
+        """The file folds names to upper case; the environment keeps them.
 
         A lowercase key (``mcp_oauth_token``) must be listed with the spelling
         ``get_credential`` can actually read back.
@@ -354,13 +354,13 @@ class TestCredentialStoreEdgeCases:
         store = CredentialStore()
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
 
-        backup = tmp_path / "test.crypt"
-        backup.write_text(
+        crypt_file = tmp_path / "test.crypt"
+        crypt_file.write_text(
             f"[{DEFAULT_SERVICE}]\nmcp_oauth_token = tok\n", encoding="utf-8"
         )
 
         class _CF:
-            file_path = str(backup)
+            file_path = str(crypt_file)
 
         monkeypatch.setattr(be, "get_cryptfile", lambda: _CF())
         monkeypatch.setattr("credstore._envstore.list_keys", list)
@@ -368,24 +368,22 @@ class TestCredentialStoreEdgeCases:
 
         assert store.list_keys() == ["mcp_oauth_token"]
 
-    def test_list_keys_env_fallback_includes_backup_only_keys(
-        self, monkeypatch, tmp_path
-    ):
-        """A key the backup knows and the environment does not is still listed."""
+    def test_list_keys_env_mode_includes_file_only_keys(self, monkeypatch, tmp_path):
+        """A key the file knows and env does not is still listed."""
         store = CredentialStore()
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
 
-        backup = tmp_path / "test.crypt"
-        backup.write_text(f"[{DEFAULT_SERVICE}]\nBACKUP_ONLY = v\n", encoding="utf-8")
+        crypt_file = tmp_path / "test.crypt"
+        crypt_file.write_text(f"[{DEFAULT_SERVICE}]\nFILE_ONLY = v\n", encoding="utf-8")
 
         class _CF:
-            file_path = str(backup)
+            file_path = str(crypt_file)
 
         monkeypatch.setattr(be, "get_cryptfile", lambda: _CF())
         monkeypatch.setattr("credstore._envstore.list_keys", list)
         monkeypatch.setattr("credstore._envstore.names", list)
 
-        assert store.list_keys() == ["BACKUP_ONLY"]
+        assert store.list_keys() == ["FILE_ONLY"]
 
     def test_set_requires_master_key(self, dual_store, monkeypatch):
         """set() raises RuntimeError when master key not set."""
@@ -395,7 +393,7 @@ class TestCredentialStoreEdgeCases:
             store.set("key", "secret")
 
     def test_set_without_keyring_uses_env_fallback(self, dual_store, monkeypatch):
-        """set() writes the environment fallback when no keyring is available."""
+        """set() writes env when no keyring is available."""
         store, _data = dual_store
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
         written: dict[str, str] = {}
@@ -407,7 +405,7 @@ class TestCredentialStoreEdgeCases:
         assert written == {"key": "secret"}
 
     def test_delete_without_keyring_uses_env_fallback(self, dual_store, monkeypatch):
-        """delete() removes the environment copy when no keyring is available."""
+        """delete() removes the env copy when no keyring is available."""
         store, _data = dual_store
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
         deleted: list[str] = []
@@ -418,15 +416,8 @@ class TestCredentialStoreEdgeCases:
         assert store.delete("key") is True
         assert deleted == ["key"]
 
-    def test_reset_no_keyring(self, monkeypatch):
-        """reset() refuses without a keyring and points at reset-env."""
-        store = CredentialStore()
-        monkeypatch.setattr(be, "get_system_keyring", lambda: None)
-        with pytest.raises(RuntimeError, match="reset-env"):
-            store.reset("master-pw")
-
-    def test_reset_environment_no_keyring(self, monkeypatch, tmp_path):
-        """reset_environment() restores into the environment fallback."""
+    def test_sync_no_keyring_restores_into_env(self, monkeypatch, tmp_path):
+        """sync() picks env automatically when no keyring is available."""
         store = CredentialStore()
         monkeypatch.setattr(be, "get_system_keyring", lambda: None)
         monkeypatch.setattr(
@@ -454,11 +445,11 @@ class TestCredentialStoreEdgeCases:
             lambda key, value: written.__setitem__(key, value),
         )
 
-        assert store.reset_environment("pw") == 1
+        assert store.sync("pw") == 1
         assert written == {"GOOD-KEY": "good-val"}
 
-    def test_reset_skip_on_get_error(self, dual_store, monkeypatch, tmp_path):
-        """reset() skips keys that fail during get_password."""
+    def test_sync_skip_on_get_error(self, dual_store, monkeypatch, tmp_path):
+        """sync() skips keys that fail during get_password."""
         store, data = dual_store
 
         cf_path = tmp_path / "test.crypt"
@@ -481,8 +472,63 @@ class TestCredentialStoreEdgeCases:
         monkeypatch.setattr(be, "unlocked_cryptfile", _unlock_with_bad_key)
         data["GOOD-KEY"] = "good-val"
         data["BAD-KEY"] = "bad-val"
-        count = store.reset("pw")
+        count = store.sync("pw")
         assert count == 1
+
+    def test_sync_one_key_writes_only_that_key(self, dual_store, monkeypatch):
+        """sync(key) restores that credential and leaves the rest alone."""
+        store, data = dual_store
+        monkeypatch.setattr(
+            sm, "keyring_key_spellings", lambda service=DEFAULT_SERVICE: {}
+        )
+        data["cryptfile:key1"] = "val1"
+        data["cryptfile:key2"] = "val2"
+
+        assert store.sync("pw", "key1") == 1
+        assert data["system:key1"] == "val1"
+        assert "system:key2" not in data
+
+    def test_sync_one_key_missing_raises_key_error(self, dual_store, monkeypatch):
+        store, _data = dual_store
+        monkeypatch.setattr(
+            sm, "keyring_key_spellings", lambda service=DEFAULT_SERVICE: {}
+        )
+
+        with pytest.raises(KeyError):
+            store.sync("pw", "absent")
+
+    def test_sync_one_key_uses_sealed_spelling(self, dual_store, monkeypatch):
+        """A lowercase request for a mixed-case entry follows the keyring's spelling."""
+        store, data = dual_store
+        monkeypatch.setattr(
+            be,
+            "unlocked_cryptfile",
+            _already_unlocked(_SealedCryptfile({"myApp/ApiKey": "v"})),
+        )
+        monkeypatch.setattr(
+            sm,
+            "keyring_key_spellings",
+            lambda service=DEFAULT_SERVICE: {"MYAPP/APIKEY": "myApp/ApiKey"},
+        )
+
+        assert store.sync("pw", "myapp/apikey") == 1
+        assert data["system:myApp/ApiKey"] == "v"
+
+    def test_sync_one_key_without_keyring_uses_env(self, dual_store, monkeypatch):
+        store, data = dual_store
+        monkeypatch.setattr(be, "get_system_keyring", lambda: None)
+        monkeypatch.setattr(
+            sm, "keyring_key_spellings", lambda service=DEFAULT_SERVICE: {}
+        )
+        data["cryptfile:key1"] = "val1"
+        written: dict[str, str] = {}
+        monkeypatch.setattr(
+            "credstore._envstore.store_secret",
+            lambda key, value: written.__setitem__(key, value),
+        )
+
+        assert store.sync("pw", "key1") == 1
+        assert written == {"key1": "val1"}
 
 
 class TestStoreModuleApi:

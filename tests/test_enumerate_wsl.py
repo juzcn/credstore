@@ -89,7 +89,7 @@ class TestEnumerateWsl:
 
         Mirrors _enumerate_windows' decode chain.  Keyrings normally write
         UTF-16; a UTF-8-only blob (e.g. a foreign tool) must not be dropped
-        from reset-backup.
+        from a batch read.
         """
         b = base64.b64encode(b"Hi!").decode("ascii")
         monkeypatch.setattr(
