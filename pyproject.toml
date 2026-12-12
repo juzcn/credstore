@@ -1,6 +1,6 @@
 [project]
 name = "credstore"
-version = "0.11.4"
+version = "0.11.5"
 description = "Cross-platform credential storage — file + keyring, or file + env where no keyring is available"
 readme = "README.md"
 license = { text = "MIT" }

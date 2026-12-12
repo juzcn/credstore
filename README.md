@@ -426,7 +426,7 @@ Bump `version` in `pyproject.toml`, commit, then push a tag with the same
 version:
 
 ```bash
-git tag -a v0.11.4 -m "credstore 0.11.4" && git push origin v0.11.4
+git tag -a v0.11.5 -m "credstore 0.11.5" && git push origin v0.11.5
 ```
 
 `.github/workflows/publish.yml` fails unless the tag matches the package
